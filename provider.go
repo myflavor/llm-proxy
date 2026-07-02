@@ -1,8 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -14,6 +19,139 @@ var (
 	startedAt        = time.Now().Unix() // fixed timestamp for model listing
 	httpClient       *http.Client        // initialized with configured timeout
 )
+
+// ProviderEntry defines a provider that auto-discovers models from a /models endpoint.
+type ProviderEntry struct {
+	Name    string `yaml:"name"` // 前缀名，客户端模型名为 name/model_id
+	Type    string `yaml:"type"` // openai / anthropic / responses
+	BaseURL string `yaml:"base_url"`
+	APIKey  string `yaml:"api_key"`
+	Match   string `yaml:"match"` // optional regex; only matching model IDs are registered
+	Strip   string `yaml:"strip"` // optional regex; matches are removed from the model ID when building the client name
+}
+
+// buildProvider creates a Provider from common fields and registers it.
+func buildProvider(name, modelID, providerTypeStr, apiKey, baseURL string) error {
+	providerType := ProviderType(providerTypeStr)
+	baseURL = strings.TrimRight(baseURL, "/")
+
+	p := &Provider{
+		Name:      modelID,
+		Type:      providerType,
+		APIKey:    apiKey,
+		BaseURL:   baseURL,
+		ModelName: name,
+	}
+
+	switch providerType {
+	case ProviderOpenAI:
+		p.ChatURL = baseURL + "/chat/completions"
+		p.ResponsesURL = baseURL + "/responses"
+	case ProviderAnthropic:
+		p.MessagesURL = baseURL + "/v1/messages"
+	case ProviderResponses:
+		p.ResponsesURL = baseURL + "/responses"
+	default:
+		return fmt.Errorf("unknown provider type %q (expected openai/anthropic/responses)", providerTypeStr)
+	}
+
+	if _, exists := providersByModel[name]; exists {
+		log.Printf("WARNING: duplicate model name %q, overwriting previous entry", name)
+	}
+	providersByModel[name] = p
+	providerList = append(providerList, p)
+	return nil
+}
+
+// stripID removes all substrings of modelID that match the strip regex.
+// Returns modelID unchanged when strip is empty.
+func stripID(modelID, strip string) (string, error) {
+	if strip == "" {
+		return modelID, nil
+	}
+	re, err := regexp.Compile(strip)
+	if err != nil {
+		return "", fmt.Errorf("invalid strip regex %q: %w", strip, err)
+	}
+	return re.ReplaceAllString(modelID, ""), nil
+}
+
+// fetchModels queries a provider's models endpoint and returns matching model IDs.
+// Endpoint and auth headers differ by protocol.
+func fetchModels(entry ProviderEntry) ([]string, error) {
+	baseURL := strings.TrimRight(entry.BaseURL, "/")
+
+	switch ProviderType(entry.Type) {
+	case ProviderOpenAI, ProviderResponses:
+		// GET {base_url}/models with Authorization: Bearer
+		req, err := http.NewRequest("GET", baseURL+"/models", nil)
+		if err != nil {
+			return nil, fmt.Errorf("create request: %w", err)
+		}
+		if entry.APIKey != "" {
+			req.Header.Set("Authorization", "Bearer "+entry.APIKey)
+		}
+		return doFetchModels(req, entry.Match)
+
+	case ProviderAnthropic:
+		// GET {base_url}/v1/models with x-api-key + anthropic-version
+		req, err := http.NewRequest("GET", baseURL+"/v1/models", nil)
+		if err != nil {
+			return nil, fmt.Errorf("create request: %w", err)
+		}
+		if entry.APIKey != "" {
+			req.Header.Set("x-api-key", entry.APIKey)
+			req.Header.Set("anthropic-version", anthropicAPIVersion)
+		}
+		return doFetchModels(req, entry.Match)
+
+	default:
+		return nil, fmt.Errorf("unknown provider type %q (expected openai/anthropic/responses)", entry.Type)
+	}
+}
+
+// doFetchModels executes the request and returns model IDs matching the optional match regex.
+func doFetchModels(req *http.Request, match string) ([]string, error) {
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch %s: %w", req.URL, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("fetch %s: status %d: %s", req.URL, resp.StatusCode, string(body))
+	}
+
+	var result struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("parse response from %s: %w", req.URL, err)
+	}
+
+	var re *regexp.Regexp
+	if match != "" {
+		re, err = regexp.Compile(match)
+		if err != nil {
+			return nil, fmt.Errorf("invalid match regex %q: %w", match, err)
+		}
+	}
+
+	var ids []string
+	for _, m := range result.Data {
+		if m.ID == "" {
+			continue
+		}
+		if re != nil && !re.MatchString(m.ID) {
+			continue
+		}
+		ids = append(ids, m.ID)
+	}
+	return ids, nil
+}
 
 // getProvider looks up a provider by model name.
 func getProvider(modelName string) (*Provider, error) {

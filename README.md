@@ -26,41 +26,36 @@
 ```yaml
 server:
   port: 5000
-  api_key: sk-your-secret-key  # 留空则不需要认证
-  timeout_minutes: 10  # HTTP 客户端超时时间（分钟），默认 10
-  bug_report: true     # 上游错误时写 bugreports/ 目录（默认 false，也可通过环境变量 LLM_PROXY_BUG_REPORT=1 开启）
+  api_key: sk-your-secret-key
+  timeout_minutes: 10
+  bug_report: true
+
+providers:
+  - name: opencode
+    type: openai
+    base_url: https://opencode.ai/zen/v1
+    api_key: public
+    match: "-free"
+    strip: "-free"
 
 models:
-  # OpenAI 兼容上游
   - name: gpt-4
-    provider: openai
+    type: openai
     model: gpt-4
     api_key: sk-your-openai-key
     base_url: https://api.openai.com/v1
 
-  # Anthropic 兼容上游
   - name: claude-sonnet
-    provider: anthropic
+    type: anthropic
     model: claude-sonnet-4-20250514
-    api_key: sk-your-anthropic-key
+    api_key: sk-ant-key
     base_url: https://api.anthropic.com
 
-  # Responses API 原生上游
   - name: gpt-5-responses
-    provider: responses
+    type: responses
     model: gpt-5
     api_key: sk-your-openai-key
     base_url: https://api.openai.com/v1
-
-  # 带额外参数的模型
-  - name: some-model
-    provider: openai
-    model: some-model
-    api_key: xxx
-    base_url: https://api.example.com/v1
-    drop_params: true          # 丢弃上游不支持的参数
-    extra_params:              # 注入到上游请求体的额外参数
-      custom_param: value
 ```
 
 ### 运行
@@ -186,21 +181,38 @@ export LLM_PROXY_BUG_REPORT=1
 | `timeout_minutes` | 上游 HTTP 客户端超时时间（分钟） | `10` |
 | `bug_report` | 上游错误时自动写 bugreports/ 目录（也可通过环境变量 `LLM_PROXY_BUG_REPORT=1` 开启） | `false` |
 
+### Providers
+
+从上游的 `/models` 端点自动发现模型。客户端模型名为 `{name}/{model_id}`。
+
+| 字段 | 必填 | 说明 |
+|------|------|------|
+| `name` | ✅ | 前缀名，用于拼接客户端模型名（如 `opencode`） |
+| `type` | ✅ | 上游协议：`openai` / `anthropic` / `responses` |
+| `base_url` | ✅ | 上游 API 基础 URL |
+| `api_key` | ✅ | 上游 API 密钥，支持 `${ENV_VAR}` |
+| `match` | ❌ | 正则表达式，只注册匹配的模型（不填则注册全部） |
+| `strip` | ❌ | 正则表达式，匹配到的部分会从 model id 中删除（如 `-free$` 去后缀、`^prefix-` 去前缀），上游实际模型名不变 |
+
+示例：配置 `name: opencode` 后，上游的 `claude-sonnet-4-5` 会注册为 `opencode/claude-sonnet-4-5`；再加 `strip: "-free$"`，上游的 `mimo-v2.5-free` 会注册为 `opencode/mimo-v2.5`（请求上游时仍用 `mimo-v2.5-free`）。
+
 ### Models
+
+手动定义单个模型，适合不提供 `/models` 接口的上游或需要自定义参数的场景。
 
 | 字段 | 必填 | 说明 |
 |------|------|------|
 | `name` | ✅ | 客户端请求时使用的模型名 |
-| `provider` | ✅ | 上游类型：`openai` / `anthropic` / `responses` |
+| `type` | ✅ | 上游协议：`openai` / `anthropic` / `responses` |
 | `model` | ✅ | 上游实际的模型名 |
 | `api_key` | ✅ | 上游 API 密钥，支持 `${ENV_VAR}` |
 | `base_url` | ✅ | 上游 API 基础 URL |
 | `drop_params` | ❌ | 跨协议转换时丢弃 thinking 和 tool_choice 参数 |
 | `extra_params` | ❌ | 注入到上游请求体的额外参数（key-value） |
 
-### Provider 类型
+### 协议类型
 
-| provider | 客户端请求 | 上游端点 |
+| protocol | 客户端请求 | 上游端点 |
 |----------|----------|---------|
 | `openai` | Chat Completions | `{base_url}/chat/completions` |
 | `anthropic` | Messages | `{base_url}/v1/messages` |
@@ -259,7 +271,7 @@ effort 值在转换时自动映射，超出目标协议范围的值会降级到�
 | `utils.go` | 公共工具函数、Anthropic 类型定义 |
 | `convert.go` | 所有 IR 转换函数（各格式 ↔ IR） |
 | `middleware.go` | 认证、日志、CORS |
-| `provider.go` | 模型查找 |
+| `provider.go` | Provider 注册、模型自动发现、模型查找 |
 | `main.go` | 入口、路由注册 |
 | `anthropic.go` | Anthropic handler |
 | `openai.go` | OpenAI handler + 流式翻译 |

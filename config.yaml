@@ -1,31 +1,20 @@
 server:
   port: 5000
   api_key: sk-xin
-  timeout_minutes: 10  # HTTP client timeout in minutes (default: 10)
-  bug_report: true     # write bugreports/ on upstream errors (or env LLM_PROXY_BUG_REPORT=1)
+  timeout_minutes: 10
+  bug_report: true
+
+providers:
+  - name: opencode
+    type: openai
+    base_url: https://opencode.ai/zen/v1
+    api_key: public
+    match: "-free"
+    strip: "-free"
 
 models:
-  # OpenCode Zen free models
-  - name: mimo-v2.5-free
-    provider: openai
-    model: mimo-v2.5-free
-    api_key: public
-    base_url: https://opencode.ai/zen/v1
-
-  - name: north-mini-code-free
-    provider: openai
-    model: north-mini-code-free
-    api_key: public
-    base_url: https://opencode.ai/zen/v1
-
-  - name: nemotron-3-ultra-free
-    provider: openai
-    model: nemotron-3-ultra-free
-    api_key: public
-    base_url: https://opencode.ai/zen/v1
-
-  - name: deepseek-v4-flash-free
-    provider: openai
-    model: deepseek-v4-flash-free
+  - name: opencode/big-pickle
+    type: openai
+    model: big-pickle
     api_key: public
     base_url: https://opencode.ai/zen/v1

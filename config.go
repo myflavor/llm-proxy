@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -17,8 +16,9 @@ const anthropicAPIVersion = "2023-06-01"
 
 // Config represents the YAML configuration file.
 type Config struct {
-	Server ServerConfig `yaml:"server"`
-	Models []ModelEntry `yaml:"models"`
+	Server    ServerConfig    `yaml:"server"`
+	Providers []ProviderEntry `yaml:"providers"`
+	Models    []ModelEntry    `yaml:"models"`
 }
 
 // ServerConfig holds server-level settings.
@@ -31,9 +31,9 @@ type ServerConfig struct {
 
 // ModelEntry is a single model definition in the config.
 type ModelEntry struct {
-	Name        string                 `yaml:"name"`     // 客户端使用的模型名
-	Provider    string                 `yaml:"provider"` // openai / anthropic / responses
-	Model       string                 `yaml:"model"`    // 上游模型名
+	Name        string                 `yaml:"name"`  // 客户端使用的模型名
+	Type        string                 `yaml:"type"`  // openai / anthropic / responses
+	Model       string                 `yaml:"model"` // 上游模型名
 	APIKey      string                 `yaml:"api_key"`
 	BaseURL     string                 `yaml:"base_url"`
 	DropParams  bool                   `yaml:"drop_params"`  // 丢弃上游不支持的参数
@@ -105,49 +105,55 @@ func loadConfig(path string) error {
 		serverPort = "5000"
 	}
 
+	// Initialize HTTP client early so fetchModels can use it
+	timeoutMinutes := cfg.Server.TimeoutMinutes
+	if timeoutMinutes <= 0 {
+		timeoutMinutes = 10
+	}
+	httpClient = &http.Client{Timeout: time.Duration(timeoutMinutes) * time.Minute}
+
+	// Register static models from "models" section
 	for _, entry := range cfg.Models {
 		if err := validateModelEntry(entry); err != nil {
 			return err
 		}
-
-		providerType := ProviderType(entry.Provider)
-		baseURL := strings.TrimRight(entry.BaseURL, "/")
-
-		p := &Provider{
-			Name:        entry.Model,
-			Type:        providerType,
-			APIKey:      entry.APIKey,
-			BaseURL:     baseURL,
-			DropParams:  entry.DropParams,
-			ExtraParams: entry.ExtraParams,
-			ModelName:   entry.Name,
+		if err := buildProvider(entry.Name, entry.Model, entry.Type, entry.APIKey, entry.BaseURL); err != nil {
+			return fmt.Errorf("model %q: %w", entry.Name, err)
 		}
-
-		switch providerType {
-		case ProviderOpenAI:
-			p.ChatURL = baseURL + "/chat/completions"
-			p.ResponsesURL = baseURL + "/responses"
-		case ProviderAnthropic:
-			p.MessagesURL = baseURL + "/v1/messages"
-		case ProviderResponses:
-			p.ResponsesURL = baseURL + "/responses"
-		default:
-			return fmt.Errorf("unknown provider type %q for model %s (expected openai/anthropic/responses)", entry.Provider, entry.Name)
-		}
-
-		if _, exists := providersByModel[entry.Name]; exists {
-			log.Printf("WARNING: duplicate model name %q, overwriting previous entry", entry.Name)
-		}
-		providersByModel[entry.Name] = p
-		providerList = append(providerList, p)
+		// apply drop_params and extra_params for static models
+		providersByModel[entry.Name].DropParams = entry.DropParams
+		providersByModel[entry.Name].ExtraParams = entry.ExtraParams
 	}
 
-	// Initialize HTTP client with configured timeout
-	timeoutMinutes := cfg.Server.TimeoutMinutes
-	if timeoutMinutes <= 0 {
-		timeoutMinutes = 10 // default 10 minutes
+	// Auto-discover models from "providers" section
+	for _, entry := range cfg.Providers {
+		if entry.Name == "" {
+			return fmt.Errorf("provider name cannot be empty")
+		}
+		if entry.BaseURL == "" {
+			return fmt.Errorf("provider %q: base_url cannot be empty", entry.Name)
+		}
+		if entry.Type == "" {
+			return fmt.Errorf("provider %q: type cannot be empty", entry.Name)
+		}
+
+		modelIDs, err := fetchModels(entry)
+		if err != nil {
+			return fmt.Errorf("provider %q: %w", entry.Name, err)
+		}
+
+		for _, modelID := range modelIDs {
+			clientID, err := stripID(modelID, entry.Strip)
+			if err != nil {
+				return fmt.Errorf("provider %q: %w", entry.Name, err)
+			}
+			clientName := entry.Name + "/" + clientID
+			if err := buildProvider(clientName, modelID, entry.Type, entry.APIKey, entry.BaseURL); err != nil {
+				return fmt.Errorf("provider %q model %q: %w", entry.Name, modelID, err)
+			}
+		}
+		log.Printf("provider %q: discovered %d models", entry.Name, len(modelIDs))
 	}
-	httpClient = &http.Client{Timeout: time.Duration(timeoutMinutes) * time.Minute}
 
 	bugReportEnabled = cfg.Server.BugReport || os.Getenv("LLM_PROXY_BUG_REPORT") == "1"
 
