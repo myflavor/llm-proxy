@@ -137,7 +137,7 @@ curl http://localhost:5000/health
 
 ## 已知限制
 
-- Responses API 不支持 `previous_response_id`（多轮会话拼接），请求会返回明确错误
+- **`previous_response_id` 仅在 Responses → Responses 路径下支持**。Chat Completions 和 Anthropic 协议没有"服务端维护会话状态"的概念，无法将 `previous_response_id` 映射到等价物——跨协议转换时请求会返回明确错误。如果你需要多轮对话，用传统的 `messages[]` 数组方式自行维护上下文。
 - 请求体大小限制为 32MB
 
 ## Bug Report
