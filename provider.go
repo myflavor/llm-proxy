@@ -31,7 +31,10 @@ type ProviderEntry struct {
 }
 
 // buildProvider creates a Provider from common fields and registers it.
-func buildProvider(name, modelID, providerTypeStr, apiKey, baseURL string) error {
+// Returns created=false without modifying state if name already exists,
+// so the first registered entry wins (manual models take priority over
+// auto-discovered ones).
+func buildProvider(name, modelID, providerTypeStr, apiKey, baseURL string) (bool, error) {
 	providerType := ProviderType(providerTypeStr)
 	baseURL = strings.TrimRight(baseURL, "/")
 
@@ -52,15 +55,16 @@ func buildProvider(name, modelID, providerTypeStr, apiKey, baseURL string) error
 	case ProviderResponses:
 		p.ResponsesURL = baseURL + "/responses"
 	default:
-		return fmt.Errorf("unknown provider type %q (expected openai/anthropic/responses)", providerTypeStr)
+		return false, fmt.Errorf("unknown provider type %q (expected openai/anthropic/responses)", providerTypeStr)
 	}
 
 	if _, exists := providersByModel[name]; exists {
-		log.Printf("WARNING: duplicate model name %q, overwriting previous entry", name)
+		log.Printf("WARNING: duplicate model %q skipped", name)
+		return false, nil
 	}
 	providersByModel[name] = p
 	providerList = append(providerList, p)
-	return nil
+	return true, nil
 }
 
 // stripID removes all substrings of modelID that match the strip regex.

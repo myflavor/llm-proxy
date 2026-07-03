@@ -117,12 +117,15 @@ func loadConfig(path string) error {
 		if err := validateModelEntry(entry); err != nil {
 			return err
 		}
-		if err := buildProvider(entry.Name, entry.Model, entry.Type, entry.APIKey, entry.BaseURL); err != nil {
+		created, err := buildProvider(entry.Name, entry.Model, entry.Type, entry.APIKey, entry.BaseURL)
+		if err != nil {
 			return fmt.Errorf("model %q: %w", entry.Name, err)
 		}
-		// apply drop_params and extra_params for static models
-		providersByModel[entry.Name].DropParams = entry.DropParams
-		providersByModel[entry.Name].ExtraParams = entry.ExtraParams
+		// apply drop_params and extra_params only when newly registered
+		if created {
+			providersByModel[entry.Name].DropParams = entry.DropParams
+			providersByModel[entry.Name].ExtraParams = entry.ExtraParams
+		}
 	}
 
 	// Auto-discover models from "providers" section
@@ -148,7 +151,7 @@ func loadConfig(path string) error {
 				return fmt.Errorf("provider %q: %w", entry.Name, err)
 			}
 			clientName := entry.Name + "/" + clientID
-			if err := buildProvider(clientName, modelID, entry.Type, entry.APIKey, entry.BaseURL); err != nil {
+			if _, err := buildProvider(clientName, modelID, entry.Type, entry.APIKey, entry.BaseURL); err != nil {
 				return fmt.Errorf("provider %q model %q: %w", entry.Name, modelID, err)
 			}
 		}
