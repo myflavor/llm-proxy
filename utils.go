@@ -1,10 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -230,10 +230,10 @@ func writeError(w http.ResponseWriter, statusCode int, message string) {
 }
 
 // readResponseBody reads response body and logs if error occurs
-func readResponseBody(body io.Reader, context string) []byte {
+func readResponseBody(ctx context.Context, body io.Reader, label string) []byte {
 	data, err := io.ReadAll(body)
 	if err != nil {
-		log.Printf("ERROR: failed to read %s body: %v", context, err)
+		rlog(requestContextFrom(ctx), "read %s body err: %v", label, err)
 		return nil
 	}
 	return data

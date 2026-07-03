@@ -142,6 +142,7 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	logDispatch(requestContextFrom(r.Context()), req.Model, p)
 
 	// 不支持有状态调用
 	var fullReq responsesReq
@@ -194,7 +195,7 @@ func handleResponsesToOpenAI(w http.ResponseWriter, r *http.Request, p *Provider
 		ir.ToolChoice = nil
 	}
 	ir.Model = p.Name
-	oaReq := irToChatCompletions(ir)
+	oaReq := irToChatCompletions(r.Context(), ir)
 	applyExtraParams(oaReq, p.ExtraParams)
 	oaBody, err := json.Marshal(oaReq)
 	if err != nil {
@@ -220,7 +221,7 @@ func handleResponsesToOpenAI(w http.ResponseWriter, r *http.Request, p *Provider
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
-		errBody := readResponseBody(resp.Body, "upstream error")
+		errBody := readResponseBody(ctx, resp.Body, "upstream error")
 		writeBugReport(ctx, resp.StatusCode, errBody, "upstream error (Responses→OpenAI path)")
 		writeJSON(w, resp.StatusCode, map[string]interface{}{
 			"error": map[string]interface{}{"type": "api_error", "message": extractUpstreamError(errBody)},
@@ -254,7 +255,7 @@ func handleResponsesToAnthropic(w http.ResponseWriter, r *http.Request, p *Provi
 		ir.ToolChoice = nil
 	}
 	ir.Model = p.Name
-	anthReq := irToAnthropicRequest(ir)
+	anthReq := irToAnthropicRequest(r.Context(), ir)
 	anthBody, err := json.Marshal(anthReq)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -287,7 +288,7 @@ func handleResponsesToAnthropic(w http.ResponseWriter, r *http.Request, p *Provi
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 400 {
-		errBody := readResponseBody(resp.Body, "upstream error")
+		errBody := readResponseBody(ctx, resp.Body, "upstream error")
 		writeBugReport(ctx, resp.StatusCode, errBody, "upstream error (Responses→Anthropic path)")
 		writeJSON(w, resp.StatusCode, map[string]interface{}{
 			"error": map[string]interface{}{"type": "api_error", "message": extractUpstreamError(errBody)},

@@ -1,8 +1,8 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
-	"log"
 	"strings"
 	"time"
 )
@@ -152,7 +152,7 @@ func responsesToIR(body []byte) (*IRRequest, error) {
 // IR → Chat Completions 请求转换
 // ============================================================
 
-func irToChatCompletions(ir *IRRequest) map[string]interface{} {
+func irToChatCompletions(ctx context.Context, ir *IRRequest) map[string]interface{} {
 	oa := map[string]interface{}{
 		"model":  ir.Model,
 		"stream": ir.Stream,
@@ -298,9 +298,9 @@ func irToChatCompletions(ir *IRRequest) map[string]interface{} {
 		clamped := clampEffortForChatCompletions(ir.Thinking.Effort)
 		oa["reasoning_effort"] = clamped
 		if clamped != ir.Thinking.Effort {
-			log.Printf("  [effort] %s: %s → reasoning_effort=%s (clamped)", ir.Model, ir.Thinking.Effort, clamped)
+			rlog(requestContextFrom(ctx), "effort %s → reasoning_effort=%s (clamped)", ir.Thinking.Effort, clamped)
 		} else {
-			log.Printf("  [effort] %s: %s → reasoning_effort=%s", ir.Model, ir.Thinking.Effort, clamped)
+			rlog(requestContextFrom(ctx), "effort %s → reasoning_effort", ir.Thinking.Effort)
 		}
 	}
 
@@ -462,7 +462,7 @@ func anthropicToIRRequest(req anthropicMsgReq) *IRRequest {
 // IR → Anthropic Messages 请求转换
 // ============================================================
 
-func irToAnthropicRequest(ir *IRRequest) *anthropicMsgReq {
+func irToAnthropicRequest(ctx context.Context, ir *IRRequest) *anthropicMsgReq {
 	req := &anthropicMsgReq{
 		Model:         ir.Model,
 		MaxTokens:     ir.MaxTokens,
@@ -619,9 +619,9 @@ func irToAnthropicRequest(ir *IRRequest) *anthropicMsgReq {
 			req.Thinking = &anthropicThinking{Type: "adaptive", Display: display}
 			req.OutputConfig = &anthropicOutputCfg{Effort: clamped}
 			if clamped != ir.Thinking.Effort {
-				log.Printf("  [effort] %s: %s → output_config.effort=%s (clamped)", ir.Model, ir.Thinking.Effort, clamped)
+				rlog(requestContextFrom(ctx), "effort %s → output_config.effort=%s (clamped)", ir.Thinking.Effort, clamped)
 			} else {
-				log.Printf("  [effort] %s: %s → output_config.effort=%s", ir.Model, ir.Thinking.Effort, clamped)
+				rlog(requestContextFrom(ctx), "effort %s → output_config.effort", ir.Thinking.Effort)
 			}
 		} else if ir.Thinking.BudgetTokens > 0 {
 			// 旧格式：enabled + budget_tokens
@@ -1093,7 +1093,7 @@ func irToAnthropicResponse(ir *IRResponse) map[string]interface{} {
 // ============================================================
 
 // irToResponsesRequest converts IR request to OpenAI Responses API request format.
-func irToResponsesRequest(ir *IRRequest) map[string]interface{} {
+func irToResponsesRequest(ctx context.Context, ir *IRRequest) map[string]interface{} {
 	req := map[string]interface{}{
 		"model":  ir.Model,
 		"stream": ir.Stream,
@@ -1228,9 +1228,9 @@ func irToResponsesRequest(ir *IRRequest) map[string]interface{} {
 		}
 		req["reasoning"] = reasoning
 		if clamped != ir.Thinking.Effort {
-			log.Printf("  [effort] %s: %s → reasoning.effort=%s (clamped)", ir.Model, ir.Thinking.Effort, clamped)
+			rlog(requestContextFrom(ctx), "effort %s → reasoning.effort=%s (clamped)", ir.Thinking.Effort, clamped)
 		} else {
-			log.Printf("  [effort] %s: %s → reasoning.effort=%s", ir.Model, ir.Thinking.Effort, clamped)
+			rlog(requestContextFrom(ctx), "effort %s → reasoning.effort", ir.Thinking.Effort)
 		}
 	}
 

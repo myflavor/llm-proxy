@@ -24,6 +24,28 @@ func formatBytes(n int64) string {
 	}
 }
 
+// rlog logs a message tagged with the request's short ID so lines from
+// concurrent requests stay distinguishable. Falls back to the bare logger
+// when no request context is available.
+func rlog(rc *requestContext, format string, args ...interface{}) {
+	msg := fmt.Sprintf(format, args...)
+	if rc == nil {
+		log.Print(msg)
+		return
+	}
+	log.Printf("[%s] %s", rc.SID, msg)
+}
+
+// logDispatch logs the model routing decision (client model → upstream model),
+// noting the round-robin group member when the request targeted a group.
+func logDispatch(rc *requestContext, clientModel string, p *Provider) {
+	if _, ok := groupsByName[clientModel]; ok {
+		rlog(rc, "model %s → %s (via %s)", clientModel, p.Name, p.ModelName)
+	} else {
+		rlog(rc, "model %s → %s", clientModel, p.Name)
+	}
+}
+
 // Public endpoints that bypass authentication
 var publicPaths = []string{
 	"/health",
@@ -124,11 +146,12 @@ func logMiddleware(next http.Handler) http.Handler {
 			Method:    r.Method,
 			Path:      urlPath(r.URL.Path),
 		}
+		rc.SID = rc.ID[:8]
 		if r.Body != nil {
 			buf, err := io.ReadAll(r.Body)
 			r.Body.Close()
 			if err != nil {
-				log.Printf("[bugreport] read inbound body err: %v", err)
+				rlog(rc, "read inbound body err: %v", err)
 			} else {
 				rc.ClientBody = buf
 				r.Body = io.NopCloser(bytes.NewReader(buf))
@@ -136,21 +159,23 @@ func logMiddleware(next http.Handler) http.Handler {
 		}
 		r = r.WithContext(withRequestContext(r.Context(), rc))
 
-		log.Printf("%s %s (%s)", r.Method, rc.Path, formatBytes(int64(len(rc.ClientBody))))
+		rlog(rc, "%s %s in=%s", r.Method, rc.Path, formatBytes(int64(len(rc.ClientBody))))
 
 		defer func() {
 			if rec := recover(); rec != nil {
-				log.Printf("PANIC %s %s: %v", r.Method, r.URL.Path, rec)
+				rlog(rc, "PANIC: %v", rec)
 				// Only write error response if headers haven't been sent yet
 				if !rw.headerWritten {
 					writeError(rw, http.StatusInternalServerError, fmt.Sprintf("internal error: %v", rec))
 					rw.status = 500
 				}
 			}
-			log.Printf("  [response] status=%d time=%s size=%s", rw.status, time.Since(start).Round(time.Millisecond), formatBytes(rw.bytesWritten))
+			rlog(rc, "status=%d time=%s out=%s", rw.status, time.Since(start).Round(time.Millisecond), formatBytes(rw.bytesWritten))
 			if rc.Report != nil {
-				if fname := saveBugReport(rc.Report); fname != "" {
-					log.Printf("  [bugreport] %s", fname)
+				if fname, err := saveBugReport(rc.Report); err != nil {
+					rlog(rc, "bugreport save err: %v", err)
+				} else {
+					rlog(rc, "bugreport → %s", fname)
 				}
 			}
 		}()

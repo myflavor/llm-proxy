@@ -168,6 +168,7 @@ func handleOpenAI(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	logDispatch(requestContextFrom(r.Context()), req.Model, p)
 
 	switch p.Type {
 	case ProviderOpenAI:
@@ -200,7 +201,7 @@ func handleOpenAI(w http.ResponseWriter, r *http.Request) {
 			ir.Thinking = nil
 			ir.ToolChoice = nil
 		}
-		anthReq := irToAnthropicRequest(ir)
+		anthReq := irToAnthropicRequest(r.Context(), ir)
 		anthBody, _ := json.Marshal(anthReq)
 		if len(p.ExtraParams) > 0 {
 			var m map[string]interface{}
@@ -229,7 +230,7 @@ func handleOpenAI(w http.ResponseWriter, r *http.Request) {
 		defer resp.Body.Close()
 
 		if resp.StatusCode >= 400 {
-			errBody := readResponseBody(resp.Body, "upstream error")
+			errBody := readResponseBody(ctx, resp.Body, "upstream error")
 			writeBugReport(ctx, resp.StatusCode, errBody, "upstream error (OpenAI→Anthropic path)")
 			writeJSON(w, resp.StatusCode, map[string]interface{}{
 				"error": map[string]interface{}{"type": "api_error", "message": extractUpstreamError(errBody)},
@@ -270,7 +271,7 @@ func handleOpenAI(w http.ResponseWriter, r *http.Request) {
 			ir.Thinking = nil
 			ir.ToolChoice = nil
 		}
-		responsesReq := irToResponsesRequest(ir)
+		responsesReq := irToResponsesRequest(r.Context(), ir)
 		applyExtraParams(responsesReq, p.ExtraParams)
 		responsesBody, err := json.Marshal(responsesReq)
 		if err != nil {
@@ -296,7 +297,7 @@ func handleOpenAI(w http.ResponseWriter, r *http.Request) {
 		defer resp.Body.Close()
 
 		if resp.StatusCode >= 400 {
-			errBody := readResponseBody(resp.Body, "upstream error")
+			errBody := readResponseBody(ctx, resp.Body, "upstream error")
 			writeBugReport(ctx, resp.StatusCode, errBody, "upstream error (OpenAI→Responses path)")
 			writeJSON(w, resp.StatusCode, map[string]interface{}{
 				"error": map[string]interface{}{"type": "api_error", "message": extractUpstreamError(errBody)},

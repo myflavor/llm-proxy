@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -21,6 +20,7 @@ type requestCtxKey struct{}
 // requestContext carries per-request metadata for bug reporting.
 type requestContext struct {
 	ID           string
+	SID          string // short ID (first 8 hex chars) for log tagging
 	StartTime    time.Time
 	Method       string
 	Path         string
@@ -121,26 +121,23 @@ func writeBugReport(ctx context.Context, status int, upstreamErr []byte, note st
 }
 
 // saveBugReport writes a BugReport to bugreports/<uuid>.json.
-// Returns the filename, or empty on error.
-func saveBugReport(report *BugReport) string {
+// Returns the filename, or an error if the write failed.
+func saveBugReport(report *BugReport) (string, error) {
 	dir := "bugreports"
 	if err := os.MkdirAll(dir, 0755); err != nil {
-		log.Printf("[bugreport] mkdir %s failed: %v", dir, err)
-		return ""
+		return "", fmt.Errorf("mkdir %s: %w", dir, err)
 	}
 
 	fname := report.RequestID + ".json"
 	fpath := filepath.Join(dir, fname)
 	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
-		log.Printf("[bugreport] marshal failed: %v", err)
-		return ""
+		return "", fmt.Errorf("marshal: %w", err)
 	}
 	if err := os.WriteFile(fpath, data, 0644); err != nil {
-		log.Printf("[bugreport] write %s failed: %v", fpath, err)
-		return ""
+		return "", fmt.Errorf("write %s: %w", fpath, err)
 	}
-	return fname
+	return fname, nil
 }
 
 // asJSONRaw returns b as a json.RawMessage if valid JSON, else wraps as JSON

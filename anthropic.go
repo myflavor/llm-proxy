@@ -34,10 +34,7 @@ func handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-
-	if req.OutputConfig != nil && req.OutputConfig.Effort != "" {
-		// effort logged in convert.go
-	}
+	logDispatch(requestContextFrom(r.Context()), req.Model, p)
 
 	switch p.Type {
 	case ProviderAnthropic:
@@ -66,7 +63,7 @@ func handleAnthropic(w http.ResponseWriter, r *http.Request) {
 			ir.ToolChoice = nil
 		}
 		ir.Model = p.Name
-		responsesReq := irToResponsesRequest(ir)
+		responsesReq := irToResponsesRequest(r.Context(), ir)
 		applyExtraParams(responsesReq, p.ExtraParams)
 		responsesBody, err := json.Marshal(responsesReq)
 		if err != nil {
@@ -92,7 +89,7 @@ func handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		defer resp.Body.Close()
 
 		if resp.StatusCode >= 400 {
-			errBody := readResponseBody(resp.Body, "upstream error")
+			errBody := readResponseBody(ctx, resp.Body, "upstream error")
 			writeBugReport(ctx, resp.StatusCode, errBody, "upstream error (Responses path)")
 			writeJSON(w, resp.StatusCode, map[string]interface{}{
 				"error": map[string]interface{}{"type": "api_error", "message": extractUpstreamError(errBody)},
@@ -127,7 +124,7 @@ func handleAnthropic(w http.ResponseWriter, r *http.Request) {
 			ir.ToolChoice = nil
 		}
 		ir.Model = p.Name
-		oaReq := irToChatCompletions(ir)
+		oaReq := irToChatCompletions(r.Context(), ir)
 		applyExtraParams(oaReq, p.ExtraParams)
 		oaBody, err := json.Marshal(oaReq)
 		if err != nil {
@@ -153,7 +150,7 @@ func handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		defer resp.Body.Close()
 
 		if resp.StatusCode >= 400 {
-			errBody := readResponseBody(resp.Body, "upstream error")
+			errBody := readResponseBody(ctx, resp.Body, "upstream error")
 			writeBugReport(ctx, resp.StatusCode, errBody, "upstream error (OpenAI path)")
 			writeJSON(w, resp.StatusCode, map[string]interface{}{
 				"error": map[string]interface{}{"type": "api_error", "message": extractUpstreamError(errBody)},
