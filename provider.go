@@ -8,17 +8,27 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 var (
 	providersByModel = map[string]*Provider{} // model_name → Provider
 	providerList     []*Provider
+	groupsByName     = map[string]*Group{} // group_name → Group
+	groupList        []*Group
 	serverAPIKey     string              // empty = no auth required
 	serverPort       string              // listen port, default "5000"
 	startedAt        = time.Now().Unix() // fixed timestamp for model listing
 	httpClient       *http.Client        // initialized with configured timeout
 )
+
+// Group holds a list of providers for round-robin load balancing.
+type Group struct {
+	Name      string
+	Providers []*Provider
+	counter   atomic.Uint64
+}
 
 // ProviderEntry defines a provider that auto-discovers models from a /models endpoint.
 type ProviderEntry struct {
@@ -158,24 +168,36 @@ func doFetchModels(req *http.Request, match string) ([]string, error) {
 }
 
 // getProvider looks up a provider by model name.
+// If the name matches a group, round-robin selects from the group's providers.
 func getProvider(modelName string) (*Provider, error) {
-	p, ok := providersByModel[modelName]
-	if !ok {
-		return nil, fmt.Errorf("model %q not found", modelName)
+	if p, ok := providersByModel[modelName]; ok {
+		return p, nil
 	}
-	return p, nil
+	if g, ok := groupsByName[modelName]; ok {
+		idx := g.counter.Add(1) % uint64(len(g.Providers))
+		return g.Providers[idx], nil
+	}
+	return nil, fmt.Errorf("model %q not found", modelName)
 }
 
 // handleModels handles GET /v1/models.
 func handleModels(w http.ResponseWriter, r *http.Request) {
 	setCORS(w)
-	models := make([]map[string]interface{}, 0, len(providerList))
+	models := make([]map[string]interface{}, 0, len(providerList)+len(groupList))
 	for _, p := range providerList {
 		models = append(models, map[string]interface{}{
 			"id":       p.ModelName,
 			"object":   "model",
 			"created":  startedAt,
 			"owned_by": string(p.Type),
+		})
+	}
+	for _, g := range groupList {
+		models = append(models, map[string]interface{}{
+			"id":       g.Name,
+			"object":   "model",
+			"created":  startedAt,
+			"owned_by": "group",
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{"object": "list", "data": models})

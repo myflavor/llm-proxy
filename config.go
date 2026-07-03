@@ -19,6 +19,7 @@ type Config struct {
 	Server    ServerConfig    `yaml:"server"`
 	Providers []ProviderEntry `yaml:"providers"`
 	Models    []ModelEntry    `yaml:"models"`
+	Groups    []GroupEntry    `yaml:"groups"`
 }
 
 // ServerConfig holds server-level settings.
@@ -27,6 +28,12 @@ type ServerConfig struct {
 	APIKey         string `yaml:"api_key"`
 	TimeoutMinutes int    `yaml:"timeout_minutes"` // HTTP client timeout in minutes, default 10
 	BugReport      bool   `yaml:"bug_report"`      // write bugreports/ on upstream >=400 (also LLM_PROXY_BUG_REPORT=1)
+}
+
+// GroupEntry defines a group of models for round-robin load balancing.
+type GroupEntry struct {
+	Name   string   `yaml:"name"`   // client-facing group name
+	Models []string `yaml:"models"` // list of model names to round-robin across
 }
 
 // ModelEntry is a single model definition in the config.
@@ -156,6 +163,33 @@ func loadConfig(path string) error {
 			}
 		}
 		log.Printf("provider %q: discovered %d models", entry.Name, len(modelIDs))
+	}
+
+	// Register groups for round-robin load balancing
+	for _, entry := range cfg.Groups {
+		if entry.Name == "" {
+			return fmt.Errorf("group name cannot be empty")
+		}
+		if len(entry.Models) == 0 {
+			return fmt.Errorf("group %q: models list cannot be empty", entry.Name)
+		}
+		if _, exists := providersByModel[entry.Name]; exists {
+			return fmt.Errorf("group %q: name conflicts with an existing model", entry.Name)
+		}
+		if _, exists := groupsByName[entry.Name]; exists {
+			return fmt.Errorf("group %q: duplicate group name", entry.Name)
+		}
+		g := &Group{Name: entry.Name}
+		for _, modelName := range entry.Models {
+			p, ok := providersByModel[modelName]
+			if !ok {
+				return fmt.Errorf("group %q: model %q not found", entry.Name, modelName)
+			}
+			g.Providers = append(g.Providers, p)
+		}
+		groupsByName[entry.Name] = g
+		groupList = append(groupList, g)
+		log.Printf("group %q: registered with %d models", entry.Name, len(g.Providers))
 	}
 
 	bugReportEnabled = cfg.Server.BugReport || os.Getenv("LLM_PROXY_BUG_REPORT") == "1"
