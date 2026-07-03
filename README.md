@@ -238,16 +238,30 @@ export LLM_PROXY_BUG_REPORT=1
 
 effort 值在转换时自动映射，超出目标协议范围的值会降级到最高支持等级。
 
-代理日志会显示 effort 转换过程：
+effort 转换会体现在请求日志中（格式见下文「日志」一节），降级时例如：
 ```
-# Responses 路径: max → xhigh
-[effort] gpt-5-responses: max → responses/gpt-5-responses
-[effort→] reasoning.effort=xhigh (clamped from max)
+[a1b2c3d4] effort max → reasoning_effort=xhigh (clamped)
+```
 
-# Chat Completions 路径: max → xhigh
-[effort] gpt-5: max → openai/gpt-5
-[effort→] reasoning_effort=xhigh (clamped from max)
+## 日志
+
+每个请求的日志都带一个短请求 ID（如 `[a1b2c3d4]`），并发请求也能区分归属。每行在信息产生时立即输出，而非全部堆到请求结束——所以长流式请求进行中就能看到模型路由和 effort。
+
 ```
+2026/07/03 22:20:58 [8534c34d] POST /v1/messages in=135B
+2026/07/03 22:20:58 [8534c34d] model fast-models → big-pickle (via opencode/big-pickle)
+2026/07/03 22:20:58 [8534c34d] effort high → reasoning_effort
+2026/07/03 22:20:59 [8534c34d] status=200 time=1.346s out=371B
+```
+
+| 行 | 时机 | 含义 |
+|----|------|------|
+| `POST <path> in=<size>` | 收到请求 | 请求开始即输出，长请求也能看到它在跑 |
+| `model <客户端模型> → <上游模型>` | 解析出 provider 后、调上游前 | 命中分组时附带 `(via <成员名>)` |
+| `effort <源值> → <目标字段>` | 协议转换时（仅请求带 effort 时出现） | 降级时显示目标值并标 `(clamped)`，如 `effort max → reasoning_effort=xhigh (clamped)` |
+| `status=<code> time=<耗时> out=<size>` | 请求结束 | 状态码、总耗时、响应体大小 |
+
+启动/加载阶段的日志没有请求 ID（此时还没有请求），只有日期时间。开启 `bug_report` 时，保存成功会追加一行 `bugreport → <文件名>`，失败则为 `bugreport save err: ...`。
 
 ## 架构
 
