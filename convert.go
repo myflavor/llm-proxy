@@ -161,7 +161,9 @@ func irToChatCompletions(ctx context.Context, ir *IRRequest) map[string]interfac
 		oa["stream_options"] = map[string]interface{}{"include_usage": true}
 	}
 	if ir.MaxTokens > 0 {
-		oa["max_tokens"] = ir.MaxTokens
+		// Send only max_completion_tokens (the current OpenAI standard;
+		// max_tokens is deprecated). Setting both is rejected by some
+		// upstreams (e.g. Volcengine Ark).
 		oa["max_completion_tokens"] = ir.MaxTokens
 	}
 	if ir.Temperature != nil {
@@ -291,6 +293,9 @@ func irToChatCompletions(ctx context.Context, ir *IRRequest) map[string]interfac
 				}
 			}
 		}
+		if ir.ToolChoice.DisableParallelToolUse {
+			oa["parallel_tool_calls"] = false
+		}
 	}
 
 	// reasoning_effort (OpenAI standard)
@@ -312,13 +317,9 @@ func irToChatCompletions(ctx context.Context, ir *IRRequest) map[string]interfac
 // ============================================================
 
 func anthropicToIRRequest(req anthropicMsgReq) *IRRequest {
-	maxTokens := req.MaxTokens
-	if maxTokens == 0 {
-		maxTokens = 4096 // Anthropic requires max_tokens > 0 for actual generation
-	}
 	ir := &IRRequest{
 		Model:         req.Model,
-		MaxTokens:     maxTokens,
+		MaxTokens:     req.MaxTokens, // 0 = unset; the Anthropic-specific floor is applied outbound in irToAnthropicRequest
 		Temperature:   req.Temperature,
 		TopP:          req.TopP,
 		TopK:          req.TopK,
@@ -463,9 +464,13 @@ func anthropicToIRRequest(req anthropicMsgReq) *IRRequest {
 // ============================================================
 
 func irToAnthropicRequest(ctx context.Context, ir *IRRequest) *anthropicMsgReq {
+	maxTokens := ir.MaxTokens
+	if maxTokens == 0 {
+		maxTokens = 4096 // Anthropic requires max_tokens > 0 for actual generation
+	}
 	req := &anthropicMsgReq{
 		Model:         ir.Model,
-		MaxTokens:     ir.MaxTokens,
+		MaxTokens:     maxTokens,
 		Temperature:   ir.Temperature,
 		TopP:          ir.TopP,
 		TopK:          ir.TopK,
@@ -494,8 +499,16 @@ func irToAnthropicRequest(ctx context.Context, ir *IRRequest) *anthropicMsgReq {
 				case "redacted_thinking":
 					blocks = append(blocks, map[string]interface{}{"type": "redacted_thinking", "data": b.Data})
 				case "tool_use":
+					// Anthropic requires input to be an object (not null). ToolInput
+					// can be nil when the inbound arguments failed to parse, so fall
+					// back to an empty object — matches what the OpenAI/Responses
+					// paths produce via mustJSON(nil)=="{}".
+					input := b.ToolInput
+					if input == nil {
+						input = map[string]interface{}{}
+					}
 					blocks = append(blocks, map[string]interface{}{
-						"type": "tool_use", "id": b.ToolUseID, "name": b.ToolName, "input": b.ToolInput,
+						"type": "tool_use", "id": b.ToolUseID, "name": b.ToolName, "input": input,
 					})
 				}
 			}
@@ -816,6 +829,11 @@ func irToChatCompletionsResponse(ir *IRResponse) map[string]interface{} {
 					"arguments": mustJSON(b.ToolInput),
 				},
 			})
+		case "redacted_thinking":
+			// No equivalent in OpenAI Chat Completions: the reasoning_content
+			// field is plain text, so encrypted redacted thinking cannot be
+			// represented. Dropping is intentional; the Anthropic→Anthropic
+			// path preserves these blocks via irToAnthropicResponse.
 		}
 	}
 	if content != "" {
@@ -1043,8 +1061,12 @@ func irToAnthropicResponse(ir *IRResponse) map[string]interface{} {
 		case "redacted_thinking":
 			contentBlocks = append(contentBlocks, map[string]interface{}{"type": "redacted_thinking", "data": b.Data})
 		case "tool_use":
+			input := b.ToolInput
+			if input == nil {
+				input = map[string]interface{}{}
+			}
 			contentBlocks = append(contentBlocks, map[string]interface{}{
-				"type": "tool_use", "id": b.ToolUseID, "name": b.ToolName, "input": b.ToolInput,
+				"type": "tool_use", "id": b.ToolUseID, "name": b.ToolName, "input": input,
 			})
 		}
 	}
@@ -1116,12 +1138,33 @@ func irToResponsesRequest(ctx context.Context, ir *IRRequest) map[string]interfa
 			})
 			continue
 		}
-		// Check for tool_use blocks in assistant messages → function_call items
+		// Assistant message: emit items in original content order. Text
+		// accumulates into a message item flushed before any tool_use, so
+		// [text, tool_use] stays [message, function_call] instead of being
+		// reversed into [function_call, message].
 		if m.Role == "assistant" {
-			hasToolUse := false
+			var pendingText strings.Builder
+			flushText := func() {
+				if pendingText.Len() == 0 {
+					return
+				}
+				input = append(input, map[string]interface{}{
+					"type": "message",
+					"role": "assistant",
+					"content": []interface{}{
+						map[string]interface{}{"type": "output_text", "text": pendingText.String()},
+					},
+				})
+				pendingText.Reset()
+			}
+			hasContent := false
 			for _, b := range m.Content {
-				if b.Type == "tool_use" {
-					hasToolUse = true
+				switch b.Type {
+				case "text":
+					pendingText.WriteString(b.Text)
+					hasContent = true
+				case "tool_use":
+					flushText()
 					input = append(input, map[string]interface{}{
 						"type":      "function_call",
 						"id":        b.ToolUseID,
@@ -1129,25 +1172,11 @@ func irToResponsesRequest(ctx context.Context, ir *IRRequest) map[string]interfa
 						"name":      b.ToolName,
 						"arguments": mustJSON(b.ToolInput),
 					})
+					hasContent = true
 				}
 			}
-			if hasToolUse {
-				// Also emit text content as a message if present
-				var textParts []string
-				for _, b := range m.Content {
-					if b.Type == "text" {
-						textParts = append(textParts, b.Text)
-					}
-				}
-				if len(textParts) > 0 {
-					input = append(input, map[string]interface{}{
-						"type": "message",
-						"role": "assistant",
-						"content": []interface{}{
-							map[string]interface{}{"type": "output_text", "text": strings.Join(textParts, "")},
-						},
-					})
-				}
+			flushText()
+			if hasContent {
 				continue
 			}
 		}
@@ -1217,6 +1246,9 @@ func irToResponsesRequest(ctx context.Context, ir *IRRequest) map[string]interfa
 				}
 			}
 		}
+		if ir.ToolChoice.DisableParallelToolUse {
+			req["parallel_tool_calls"] = false
+		}
 	}
 
 	// reasoning effort + summary
@@ -1238,12 +1270,19 @@ func irToResponsesRequest(ctx context.Context, ir *IRRequest) map[string]interfa
 }
 
 func irToResponses(ir *IRResponse) map[string]interface{} {
+	// Map IR stop reason to Responses API status. max_tokens means the
+	// upstream truncated the response, which the Responses API reports as
+	// "incomplete" (not "completed").
+	status := "completed"
+	if ir.StopReason == "max_tokens" {
+		status = "incomplete"
+	}
 	resp := map[string]interface{}{
 		"id":         ir.ID,
 		"object":     "response",
 		"created_at": time.Now().Unix(),
 		"model":      ir.Model,
-		"status":     "completed",
+		"status":     status,
 	}
 
 	var output []interface{}
@@ -1304,6 +1343,11 @@ func irToResponses(ir *IRResponse) map[string]interface{} {
 				"name":      b.ToolName,
 				"arguments": mustJSON(b.ToolInput),
 			})
+		case "redacted_thinking":
+			// No faithful representation in the Responses API: reasoning
+			// content/summary are plain text, so encrypted redacted thinking
+			// cannot be carried over. Dropping is intentional; the
+			// Anthropic→Anthropic path preserves these blocks.
 		}
 	}
 

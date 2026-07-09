@@ -16,9 +16,34 @@ func translateAnthropicToOpenAIStream(ctx context.Context, upstream io.Reader, w
 	scanner := newSSEScanner(upstream)
 
 	chunkID := newChatCompletionID()
-	var started bool
+	var started, finished bool
+	var inputTokens, outputTokens int
 	toolBlocks := map[string]int{} // Anthropic content_block index → OpenAI tool_call index
 	var nextToolIdx int
+
+	// emitFinalChunk emits the terminal chat.completion.chunk carrying
+	// finish_reason and (when available) usage, then [DONE].
+	emitFinalChunk := func(finishReason string) error {
+		chunk := map[string]interface{}{
+			"id": chunkID, "object": "chat.completion.chunk", "created": time.Now().Unix(),
+			"model": model, "choices": []interface{}{map[string]interface{}{
+				"index": 0, "delta": map[string]interface{}{}, "finish_reason": finishReason,
+			}},
+		}
+		if inputTokens > 0 || outputTokens > 0 {
+			chunk["usage"] = map[string]interface{}{
+				"prompt_tokens":     inputTokens,
+				"completion_tokens": outputTokens,
+				"total_tokens":      inputTokens + outputTokens,
+			}
+		}
+		b, _ := json.Marshal(chunk)
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	}
 
 	for scanner.Scan() {
 		select {
@@ -46,6 +71,13 @@ func translateAnthropicToOpenAIStream(ctx context.Context, upstream io.Reader, w
 		switch etype {
 		case "message_start":
 			started = true
+			if msg, ok := event["message"].(map[string]interface{}); ok {
+				if usage, ok := msg["usage"].(map[string]interface{}); ok {
+					if v, ok := usage["input_tokens"].(float64); ok {
+						inputTokens = int(v)
+					}
+				}
+			}
 			chunk := map[string]interface{}{
 				"id": chunkID, "object": "chat.completion.chunk", "created": time.Now().Unix(),
 				"model": model, "choices": []interface{}{map[string]interface{}{
@@ -112,17 +144,40 @@ func translateAnthropicToOpenAIStream(ctx context.Context, upstream io.Reader, w
 			if !started {
 				continue
 			}
+			if usage, ok := event["usage"].(map[string]interface{}); ok {
+				if v, ok := usage["output_tokens"].(float64); ok {
+					outputTokens = int(v)
+				}
+			}
 			delta, _ := event["delta"].(map[string]interface{})
 			stopReason, _ := delta["stop_reason"].(string)
 			finishReason := mapFinishReasonReverse(stopReason)
-			emitOpenAIChunk(w, flusher, chunkID, model, map[string]interface{}{}, &finishReason)
+			if err := emitFinalChunk(finishReason); err != nil {
+				return err
+			}
+			finished = true
 
 		case "message_stop":
+			if !finished {
+				if err := emitFinalChunk("stop"); err != nil {
+					return err
+				}
+				finished = true
+			}
 			fmt.Fprintf(w, "data: [DONE]\n\n")
 			flusher.Flush()
 			return nil
 		}
 	}
+	// Fallback: upstream closed without message_stop — emit a terminal
+	// chunk + [DONE] so the OpenAI client doesn't hang.
+	if !finished {
+		if err := emitFinalChunk("stop"); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(w, "data: [DONE]\n\n")
+	flusher.Flush()
 	return scanner.Err()
 }
 
@@ -470,5 +525,29 @@ func translateResponsesToOpenAIStream(ctx context.Context, upstream io.Reader, w
 			return nil
 		}
 	}
+	// Fallback: upstream closed without response.completed — emit a
+	// terminal chunk + [DONE] so the OpenAI client doesn't hang.
+	ensureStarted()
+	finishReason := "stop"
+	if hasToolCalls {
+		finishReason = "tool_calls"
+	}
+	chunk := map[string]interface{}{
+		"id": chunkID, "object": "chat.completion.chunk", "created": time.Now().Unix(),
+		"model": model, "choices": []interface{}{map[string]interface{}{
+			"index": 0, "delta": map[string]interface{}{}, "finish_reason": finishReason,
+		}},
+	}
+	if inputTokens > 0 || outputTokens > 0 {
+		chunk["usage"] = map[string]interface{}{
+			"prompt_tokens":     inputTokens,
+			"completion_tokens": outputTokens,
+			"total_tokens":      inputTokens + outputTokens,
+		}
+	}
+	b, _ := json.Marshal(chunk)
+	fmt.Fprintf(w, "data: %s\n\n", b)
+	fmt.Fprintf(w, "data: [DONE]\n\n")
+	flusher.Flush()
 	return scanner.Err()
 }

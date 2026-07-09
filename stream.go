@@ -107,6 +107,7 @@ func translateStream(ctx context.Context, upstream io.Reader, w io.Writer, flush
 	msgID := newMessageID()
 	var started, stopped bool
 	var outputTokens int
+	stopReason := "end_turn" // captured from finish_reason; emitted at [DONE]/loop-end so the usage chunk is captured first
 
 	type blockState struct {
 		index     int
@@ -192,9 +193,10 @@ func translateStream(ctx context.Context, upstream io.Reader, w io.Writer, flush
 				}
 			}
 			if !stopped {
-				if err := emitStopEvents("end_turn"); err != nil {
+				if err := emitStopEvents(stopReason); err != nil {
 					return err
 				}
+				stopped = true
 			}
 			break
 		}
@@ -226,6 +228,13 @@ func translateStream(ctx context.Context, upstream io.Reader, w io.Writer, flush
 			continue
 		}
 		if len(chunk.Choices) == 0 {
+			// OpenAI sends the usage object in a final chunk with empty
+			// choices when stream_options.include_usage is set. Capture it
+			// here so the Anthropic client gets real token counts.
+			if chunk.Usage != nil {
+				inputTokens = chunk.Usage.PromptTokens
+				outputTokens = chunk.Usage.CompletionTokens
+			}
 			continue
 		}
 		choice := chunk.Choices[0]
@@ -328,15 +337,29 @@ func translateStream(ctx context.Context, upstream io.Reader, w io.Writer, flush
 		}
 
 		if choice.FinishReason != nil {
-			stopped = true
+			stopReason = mapFinishReason(*choice.FinishReason)
 			if chunk.Usage != nil {
 				inputTokens = chunk.Usage.PromptTokens
 				outputTokens = chunk.Usage.CompletionTokens
 			}
-			if err := emitStopEvents(mapFinishReason(*choice.FinishReason)); err != nil {
-				return err
-			}
+			// Defer emitting stop events until [DONE] (or loop exit). OpenAI
+			// sends the usage object in a separate final chunk AFTER
+			// finish_reason when include_usage is set; emitting here would
+			// send message_delta with output_tokens=0 before usage arrives.
 		}
+	}
+	// Fallback: if the upstream closed without sending [DONE] (or without
+	// finish_reason), emit stop events so the Anthropic client doesn't hang.
+	if !started {
+		if err := emitMessageStart(); err != nil {
+			return err
+		}
+	}
+	if !stopped {
+		if err := emitStopEvents(stopReason); err != nil {
+			return err
+		}
+		stopped = true
 	}
 	return scanner.Err()
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
@@ -148,13 +147,15 @@ func logMiddleware(next http.Handler) http.Handler {
 		}
 		rc.SID = rc.ID[:8]
 		if r.Body != nil {
+			// Cap the inbound body before reading so a hostile/huge client
+			// can't exhaust memory. The 32MB ceiling matches readRequestBody.
+			r.Body = http.MaxBytesReader(w, r.Body, 32*1024*1024)
 			buf, err := io.ReadAll(r.Body)
 			r.Body.Close()
 			if err != nil {
 				rlog(rc, "read inbound body err: %v", err)
 			} else {
 				rc.ClientBody = buf
-				r.Body = io.NopCloser(bytes.NewReader(buf))
 			}
 		}
 		r = r.WithContext(withRequestContext(r.Context(), rc))
