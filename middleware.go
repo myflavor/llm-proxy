@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -93,6 +94,12 @@ func (rw *responseWriter) Flush() {
 	}
 }
 
+// Unwrap exposes the underlying ResponseWriter so http.ResponseController
+// (SetWriteDeadline, etc.) can reach the real connection.
+func (rw *responseWriter) Unwrap() http.ResponseWriter {
+	return rw.ResponseWriter
+}
+
 // authMiddleware checks Authorization: Bearer <key> if serverAPIKey is set.
 func authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -146,13 +153,29 @@ func logMiddleware(next http.Handler) http.Handler {
 			Path:      urlPath(r.URL.Path),
 		}
 		rc.SID = rc.ID[:8]
-		if r.Body != nil {
+		// Buffer the body for POST-like handlers (readRequestBody). Skip
+		// methods that never carry a body so /health and /models stay cheap.
+		if r.Body != nil && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions {
+			const maxBody = 32 * 1024 * 1024
 			// Cap the inbound body before reading so a hostile/huge client
 			// can't exhaust memory. The 32MB ceiling matches readRequestBody.
-			r.Body = http.MaxBytesReader(w, r.Body, 32*1024*1024)
+			r.Body = http.MaxBytesReader(w, r.Body, maxBody)
 			buf, err := io.ReadAll(r.Body)
 			r.Body.Close()
 			if err != nil {
+				r = r.WithContext(withRequestContext(r.Context(), rc))
+				var maxErr *http.MaxBytesError
+				if errors.As(err, &maxErr) {
+					rlog(rc, "%s %s in=too-large", r.Method, rc.Path)
+					writeJSON(rw, http.StatusRequestEntityTooLarge, map[string]interface{}{
+						"error": map[string]interface{}{
+							"message": fmt.Sprintf("request body exceeds %d bytes", maxBody),
+							"type":    "invalid_request_error",
+						},
+					})
+					rlog(rc, "status=%d time=%s out=%s", rw.status, time.Since(start).Round(time.Millisecond), formatBytes(rw.bytesWritten))
+					return
+				}
 				rlog(rc, "read inbound body err: %v", err)
 			} else {
 				rc.ClientBody = buf

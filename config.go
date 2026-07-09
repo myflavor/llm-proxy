@@ -84,10 +84,6 @@ func validateModelEntry(entry ModelEntry) error {
 	if _, err := url.Parse(entry.BaseURL); err != nil {
 		return fmt.Errorf("model %q: invalid base_url: %w", entry.Name, err)
 	}
-	// If api_key is provided as empty string, reject it
-	if key, ok := entry.ExtraParams["api_key"].(string); ok && key == "" {
-		return fmt.Errorf("model %q: api_key cannot be empty string", entry.Name)
-	}
 	return nil
 }
 
