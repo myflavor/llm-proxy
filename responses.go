@@ -168,7 +168,7 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 		}
 		m["model"] = p.Name
 		rewritten, _ := json.Marshal(m)
-		forwardUpstream(w, r, p.ResponsesURL, p.APIKey, rewritten, nil)
+		forwardUpstream(w, r, p.ResponsesURL, p.APIKey, rewritten, p.ExtraHeaders)
 		return
 	}
 
@@ -212,6 +212,7 @@ func handleResponsesToOpenAI(w http.ResponseWriter, r *http.Request, p *Provider
 	}
 	req2.Header.Set(headerContentType, contentTypeJSON)
 	req2.Header.Set(headerAuthorization, authBearerPrefix+p.APIKey)
+	applyExtraHeaders(req2.Header, p.ExtraHeaders)
 
 	resp, err := httpClient.Do(req2)
 	if err != nil {
@@ -279,6 +280,7 @@ func handleResponsesToAnthropic(w http.ResponseWriter, r *http.Request, p *Provi
 	req2.Header.Set(headerContentType, contentTypeJSON)
 	req2.Header.Set("x-api-key", p.APIKey)
 	req2.Header.Set("anthropic-version", anthropicAPIVersion)
+	applyExtraHeaders(req2.Header, p.ExtraHeaders)
 
 	resp, err := httpClient.Do(req2)
 	if err != nil {

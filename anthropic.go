@@ -50,10 +50,10 @@ func handleAnthropic(w http.ResponseWriter, r *http.Request) {
 				rewritten, _ = json.Marshal(m)
 			}
 		}
-		forwardUpstream(w, r, p.MessagesURL, "", rewritten, map[string]string{
+		forwardUpstream(w, r, p.MessagesURL, "", rewritten, mergeHeaders(map[string]string{
 			"x-api-key":         p.APIKey,
 			"anthropic-version": anthropicAPIVersion,
-		})
+		}, p.ExtraHeaders))
 
 	case ProviderResponses:
 		// Convert Anthropic request → IR → Responses format.
@@ -80,6 +80,7 @@ func handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		}
 		req2.Header.Set(headerContentType, contentTypeJSON)
 		req2.Header.Set(headerAuthorization, authBearerPrefix+p.APIKey)
+		applyExtraHeaders(req2.Header, p.ExtraHeaders)
 
 		resp, err := httpClient.Do(req2)
 		if err != nil {
@@ -141,6 +142,7 @@ func handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		}
 		req2.Header.Set(headerContentType, contentTypeJSON)
 		req2.Header.Set(headerAuthorization, authBearerPrefix+p.APIKey)
+		applyExtraHeaders(req2.Header, p.ExtraHeaders)
 
 		resp, err := httpClient.Do(req2)
 		if err != nil {

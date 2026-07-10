@@ -38,13 +38,14 @@ type GroupEntry struct {
 
 // ModelEntry is a single model definition in the config.
 type ModelEntry struct {
-	Name        string                 `yaml:"name"`  // 客户端使用的模型名
-	Type        string                 `yaml:"type"`  // openai / anthropic / responses
-	Model       string                 `yaml:"model"` // 上游模型名
-	APIKey      string                 `yaml:"api_key"`
-	BaseURL     string                 `yaml:"base_url"`
-	DropParams  bool                   `yaml:"drop_params"`  // 丢弃上游不支持的参数
-	ExtraParams map[string]interface{} `yaml:"extra_params"` // 注入到上游请求体的额外参数
+	Name         string                 `yaml:"name"`  // 客户端使用的模型名
+	Type         string                 `yaml:"type"`  // openai / anthropic / responses
+	Model        string                 `yaml:"model"` // 上游模型名
+	APIKey       string                 `yaml:"api_key"`
+	BaseURL      string                 `yaml:"base_url"`
+	DropParams   bool                   `yaml:"drop_params"`  // 丢弃上游不支持的参数
+	ExtraParams  map[string]interface{} `yaml:"extra_params"` // 注入到上游请求体的额外参数
+	ExtraHeaders map[string]string      `yaml:"extra_headers"` // 追加到上游请求的自定义头（值支持 ${ENV_VAR}）
 }
 
 // ProviderType represents the upstream API format.
@@ -67,6 +68,7 @@ type Provider struct {
 	ResponsesURL string // full responses URL
 	DropParams   bool
 	ExtraParams  map[string]interface{} // 注入到上游请求体的额外参数
+	ExtraHeaders map[string]string      // 追加到上游请求的自定义头
 	ModelName    string                 // 客户端使用的模型名
 }
 
@@ -128,10 +130,11 @@ func loadConfig(path string) error {
 		if err != nil {
 			return fmt.Errorf("model %q: %w", entry.Name, err)
 		}
-		// apply drop_params and extra_params only when newly registered
+		// apply drop_params, extra_params and extra_headers only when newly registered
 		if created {
 			providersByModel[entry.Name].DropParams = entry.DropParams
 			providersByModel[entry.Name].ExtraParams = entry.ExtraParams
+			providersByModel[entry.Name].ExtraHeaders = entry.ExtraHeaders
 		}
 	}
 
@@ -158,8 +161,12 @@ func loadConfig(path string) error {
 				return fmt.Errorf("provider %q: %w", entry.Name, err)
 			}
 			clientName := entry.Name + "/" + clientID
-			if _, err := buildProvider(clientName, modelID, entry.Type, entry.APIKey, entry.BaseURL); err != nil {
+			created, err := buildProvider(clientName, modelID, entry.Type, entry.APIKey, entry.BaseURL)
+			if err != nil {
 				return fmt.Errorf("provider %q model %q: %w", entry.Name, modelID, err)
+			}
+			if created {
+				providersByModel[clientName].ExtraHeaders = entry.ExtraHeaders
 			}
 		}
 		log.Printf("provider %q: discovered %d models", entry.Name, len(modelIDs))

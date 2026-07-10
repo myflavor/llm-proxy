@@ -185,7 +185,7 @@ func handleOpenAI(w http.ResponseWriter, r *http.Request) {
 			applyExtraParams(m, p.ExtraParams)
 		}
 		rewritten, _ := json.Marshal(m)
-		forwardUpstream(w, r, p.ChatURL, p.APIKey, rewritten, nil)
+		forwardUpstream(w, r, p.ChatURL, p.APIKey, rewritten, p.ExtraHeaders)
 
 	case ProviderAnthropic:
 		// Convert OpenAI request → IR → Anthropic format.
@@ -221,6 +221,7 @@ func handleOpenAI(w http.ResponseWriter, r *http.Request) {
 		req2.Header.Set(headerContentType, contentTypeJSON)
 		req2.Header.Set("x-api-key", p.APIKey)
 		req2.Header.Set("anthropic-version", anthropicAPIVersion)
+		applyExtraHeaders(req2.Header, p.ExtraHeaders)
 
 		resp, err := httpClient.Do(req2)
 		if err != nil {
@@ -288,6 +289,7 @@ func handleOpenAI(w http.ResponseWriter, r *http.Request) {
 		}
 		req2.Header.Set(headerContentType, contentTypeJSON)
 		req2.Header.Set(headerAuthorization, authBearerPrefix+p.APIKey)
+		applyExtraHeaders(req2.Header, p.ExtraHeaders)
 
 		resp, err := httpClient.Do(req2)
 		if err != nil {

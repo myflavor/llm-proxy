@@ -32,12 +32,13 @@ type Group struct {
 
 // ProviderEntry defines a provider that auto-discovers models from a /models endpoint.
 type ProviderEntry struct {
-	Name    string `yaml:"name"` // 前缀名，客户端模型名为 name/model_id
-	Type    string `yaml:"type"` // openai / anthropic / responses
-	BaseURL string `yaml:"base_url"`
-	APIKey  string `yaml:"api_key"`
-	Match   string `yaml:"match"` // optional regex; only matching model IDs are registered
-	Strip   string `yaml:"strip"` // optional regex; matches are removed from the model ID when building the client name
+	Name         string            `yaml:"name"` // 前缀名，客户端模型名为 name/model_id
+	Type         string            `yaml:"type"` // openai / anthropic / responses
+	BaseURL      string            `yaml:"base_url"`
+	APIKey       string            `yaml:"api_key"`
+	Match        string            `yaml:"match"` // optional regex; only matching model IDs are registered
+	Strip        string            `yaml:"strip"` // optional regex; matches are removed from the model ID when building the client name
+	ExtraHeaders map[string]string `yaml:"extra_headers"` // 追加到上游请求的自定义头（值支持 ${ENV_VAR}）
 }
 
 // buildProvider creates a Provider from common fields and registers it.
@@ -105,6 +106,7 @@ func fetchModels(entry ProviderEntry) ([]string, error) {
 		if entry.APIKey != "" {
 			req.Header.Set("Authorization", "Bearer "+entry.APIKey)
 		}
+		applyExtraHeaders(req.Header, entry.ExtraHeaders)
 		return doFetchModels(req, entry.Match)
 
 	case ProviderAnthropic:
@@ -117,6 +119,7 @@ func fetchModels(entry ProviderEntry) ([]string, error) {
 			req.Header.Set("x-api-key", entry.APIKey)
 			req.Header.Set("anthropic-version", anthropicAPIVersion)
 		}
+		applyExtraHeaders(req.Header, entry.ExtraHeaders)
 		return doFetchModels(req, entry.Match)
 
 	default:

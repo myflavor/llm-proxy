@@ -50,6 +50,8 @@ models:
     model: claude-sonnet-4-20250514
     api_key: sk-ant-key
     base_url: https://api.anthropic.com
+    extra_headers:
+      anthropic-beta: interleaved-thinking-2025-05-14
 
   - name: gpt-5-responses
     type: responses
@@ -193,6 +195,7 @@ export LLM_PROXY_BUG_REPORT=1
 | `api_key` | ✅ | 上游 API 密钥，支持 `${ENV_VAR}` |
 | `match` | ❌ | 正则表达式，只注册匹配的模型（不填则注册全部） |
 | `strip` | ❌ | 正则表达式，匹配到的部分会从 model id 中删除（如 `-free$` 去后缀、`^prefix-` 去前缀），上游实际模型名不变 |
+| `extra_headers` | ❌ | 追加到上游请求的自定义头（key-value），值支持 `${ENV_VAR}`；同名键会覆盖标准头（`Authorization` / `x-api-key` / `anthropic-version` 等） |
 
 示例：配置 `name: opencode` 后，上游的 `claude-sonnet-4-5` 会注册为 `opencode/claude-sonnet-4-5`；再加 `strip: "-free$"`，上游的 `mimo-v2.5-free` 会注册为 `opencode/mimo-v2.5`（请求上游时仍用 `mimo-v2.5-free`）。
 
@@ -209,6 +212,26 @@ export LLM_PROXY_BUG_REPORT=1
 | `base_url` | ✅ | 上游 API 基础 URL |
 | `drop_params` | ❌ | 跨协议转换时丢弃 thinking 和 tool_choice 参数 |
 | `extra_params` | ❌ | 注入到上游请求体的额外参数（key-value） |
+| `extra_headers` | ❌ | 追加到上游请求的自定义头（key-value），值支持 `${ENV_VAR}`；同名键会覆盖标准头 |
+
+### 自定义请求头（extra_headers）
+
+`extra_headers` 里配置的请求头会随代理发给上游的每一个请求一起发送，常用于伪装 `User-Agent`、透传 `anthropic-beta`、附加额外认证头等。
+
+- **覆盖语义**：自定义头在所有标准头（`Content-Type` / `Authorization` / `x-api-key` / `anthropic-version`）**之后**写入，同名键会覆盖标准头而不会重复。
+- **`User-Agent` 特例**：Go 的 HTTP 客户端默认会带 `User-Agent: Go-http-client/1.1`，但仅在没有显式设置时才加。配置 `extra_headers.User-Agent` 后，上游收到的就是你设置的值。
+- **环境变量**：值支持 `${ENV_VAR}`（与 `api_key` 一致）。
+
+```yaml
+models:
+  - name: claude-sonnet
+    type: anthropic
+    model: claude-sonnet-4-20250514
+    api_key: sk-ant-xxx
+    base_url: https://api.anthropic.com
+    extra_headers:
+      User-Agent: tcb-node-sdk/3.18.3
+```
 
 ### 协议类型
 

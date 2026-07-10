@@ -20,6 +20,28 @@ const (
 	contentTypeSSE      = "text/event-stream"
 )
 
+// applyExtraHeaders 在标准头之后设置 provider 自定义头（允许覆盖同名标准头）。
+func applyExtraHeaders(h http.Header, extra map[string]string) {
+	for k, v := range extra {
+		h.Set(k, v)
+	}
+}
+
+// mergeHeaders 合并 base 与 extra（extra 优先）；两者皆空返回 nil。
+func mergeHeaders(base, extra map[string]string) map[string]string {
+	if len(base) == 0 && len(extra) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(base)+len(extra))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range extra {
+		out[k] = v
+	}
+	return out
+}
+
 // --- Anthropic request types ---
 
 // anthropicMsgReq is the Anthropic Messages API request.
