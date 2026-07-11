@@ -28,17 +28,17 @@ func applyOverrideHeaders(h http.Header, override map[string]string) {
 	}
 }
 
-// applyRemoveHeaders deletes each named header from h. Applied before overrides.
-func applyRemoveHeaders(h http.Header, remove []string) {
-	for _, k := range remove {
+// applyDropHeaders deletes each named header from h. Applied before overrides.
+func applyDropHeaders(h http.Header, drop []string) {
+	for _, k := range drop {
 		h.Del(k)
 	}
 }
 
-// applyHeaderOverrides removes then overrides headers on h in one pass
-// (remove first so an override can re-add a removed header).
-func applyHeaderOverrides(h http.Header, remove []string, override map[string]string) {
-	applyRemoveHeaders(h, remove)
+// applyHeaderOverrides drops then overrides headers on h in one pass
+// (drop first so an override can re-add a dropped header).
+func applyHeaderOverrides(h http.Header, drop []string, override map[string]string) {
+	applyDropHeaders(h, drop)
 	applyOverrideHeaders(h, override)
 }
 

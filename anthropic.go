@@ -46,13 +46,15 @@ func handleAnthropic(w http.ResponseWriter, r *http.Request) {
 	case ProviderResponses:
 		// Convert Anthropic request → IR → Responses format.
 		ir := anthropicToIRRequest(req)
-		if p.DropParams {
+		if dropHas(p.DropParams, "thinking") {
 			ir.Thinking = nil
+		}
+		if dropHas(p.DropParams, "tool_choice") {
 			ir.ToolChoice = nil
 		}
 		ir.Model = p.Name
 		responsesReq := irToResponsesRequest(r.Context(), ir)
-		applyRemoveParams(responsesReq, p.RemoveParams)
+		applyDropParams(responsesReq, p.DropParams)
 		applyOverrideParams(responsesReq, p.OverrideParams)
 		responsesBody, err := json.Marshal(responsesReq)
 		if err != nil {
@@ -69,7 +71,7 @@ func handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		}
 		req2.Header.Set(headerContentType, contentTypeJSON)
 		req2.Header.Set(headerAuthorization, authBearerPrefix+p.APIKey)
-		applyHeaderOverrides(req2.Header, p.RemoveHeaders, p.OverrideHeaders)
+		applyHeaderOverrides(req2.Header, p.DropHeaders, p.OverrideHeaders)
 
 		resp, err := httpClient.Do(req2)
 		if err != nil {
@@ -109,13 +111,15 @@ func handleAnthropic(w http.ResponseWriter, r *http.Request) {
 	case ProviderOpenAI:
 		// Convert Anthropic request → IR → OpenAI format.
 		ir := anthropicToIRRequest(req)
-		if p.DropParams {
+		if dropHas(p.DropParams, "thinking") {
 			ir.Thinking = nil
+		}
+		if dropHas(p.DropParams, "tool_choice") {
 			ir.ToolChoice = nil
 		}
 		ir.Model = p.Name
 		oaReq := irToChatCompletions(r.Context(), ir)
-		applyRemoveParams(oaReq, p.RemoveParams)
+		applyDropParams(oaReq, p.DropParams)
 		applyOverrideParams(oaReq, p.OverrideParams)
 		oaBody, err := json.Marshal(oaReq)
 		if err != nil {
@@ -132,7 +136,7 @@ func handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		}
 		req2.Header.Set(headerContentType, contentTypeJSON)
 		req2.Header.Set(headerAuthorization, authBearerPrefix+p.APIKey)
-		applyHeaderOverrides(req2.Header, p.RemoveHeaders, p.OverrideHeaders)
+		applyHeaderOverrides(req2.Header, p.DropHeaders, p.OverrideHeaders)
 
 		resp, err := httpClient.Do(req2)
 		if err != nil {

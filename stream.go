@@ -70,11 +70,11 @@ func newSSEScanner(r io.Reader) *bufio.Scanner {
 // (after the protocol-specific auth headers are set, so they can drop or
 // replace those too).
 func forwardUpstream(w http.ResponseWriter, r *http.Request, model, url string, p *Provider, body []byte) {
-	// Apply param removals then overrides to the body.
-	if len(p.RemoveParams) > 0 || len(p.OverrideParams) > 0 {
+	// Apply param drops then overrides to the body.
+	if len(p.DropParams) > 0 || len(p.OverrideParams) > 0 {
 		var m map[string]interface{}
 		if json.Unmarshal(body, &m) == nil && m != nil {
-			applyRemoveParams(m, p.RemoveParams)
+			applyDropParams(m, p.DropParams)
 			applyOverrideParams(m, p.OverrideParams)
 			if b, err := json.Marshal(m); err == nil {
 				body = b
@@ -99,7 +99,7 @@ func forwardUpstream(w http.ResponseWriter, r *http.Request, model, url string, 
 			req.Header.Set(headerAuthorization, authBearerPrefix+p.APIKey)
 		}
 	}
-	applyHeaderOverrides(req.Header, p.RemoveHeaders, p.OverrideHeaders)
+	applyHeaderOverrides(req.Header, p.DropHeaders, p.OverrideHeaders)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {

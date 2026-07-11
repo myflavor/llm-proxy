@@ -190,13 +190,15 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleResponsesToOpenAI(w http.ResponseWriter, r *http.Request, p *Provider, ir *IRRequest) {
-	if p.DropParams {
+	if dropHas(p.DropParams, "thinking") {
 		ir.Thinking = nil
+	}
+	if dropHas(p.DropParams, "tool_choice") {
 		ir.ToolChoice = nil
 	}
 	ir.Model = p.Name
 	oaReq := irToChatCompletions(r.Context(), ir)
-	applyRemoveParams(oaReq, p.RemoveParams)
+	applyDropParams(oaReq, p.DropParams)
 	applyOverrideParams(oaReq, p.OverrideParams)
 	oaBody, err := json.Marshal(oaReq)
 	if err != nil {
@@ -213,7 +215,7 @@ func handleResponsesToOpenAI(w http.ResponseWriter, r *http.Request, p *Provider
 	}
 	req2.Header.Set(headerContentType, contentTypeJSON)
 	req2.Header.Set(headerAuthorization, authBearerPrefix+p.APIKey)
-	applyHeaderOverrides(req2.Header, p.RemoveHeaders, p.OverrideHeaders)
+	applyHeaderOverrides(req2.Header, p.DropHeaders, p.OverrideHeaders)
 
 	resp, err := httpClient.Do(req2)
 	if err != nil {
@@ -252,8 +254,10 @@ func handleResponsesToOpenAI(w http.ResponseWriter, r *http.Request, p *Provider
 }
 
 func handleResponsesToAnthropic(w http.ResponseWriter, r *http.Request, p *Provider, ir *IRRequest) {
-	if p.DropParams {
+	if dropHas(p.DropParams, "thinking") {
 		ir.Thinking = nil
+	}
+	if dropHas(p.DropParams, "tool_choice") {
 		ir.ToolChoice = nil
 	}
 	ir.Model = p.Name
@@ -263,10 +267,10 @@ func handleResponsesToAnthropic(w http.ResponseWriter, r *http.Request, p *Provi
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if len(p.RemoveParams) > 0 || len(p.OverrideParams) > 0 {
+	if len(p.DropParams) > 0 || len(p.OverrideParams) > 0 {
 		var m map[string]interface{}
 		if err := json.Unmarshal(anthBody, &m); err == nil && m != nil {
-			applyRemoveParams(m, p.RemoveParams)
+			applyDropParams(m, p.DropParams)
 			applyOverrideParams(m, p.OverrideParams)
 			anthBody, _ = json.Marshal(m)
 		}
@@ -282,7 +286,7 @@ func handleResponsesToAnthropic(w http.ResponseWriter, r *http.Request, p *Provi
 	req2.Header.Set(headerContentType, contentTypeJSON)
 	req2.Header.Set("x-api-key", p.APIKey)
 	req2.Header.Set("anthropic-version", anthropicAPIVersion)
-	applyHeaderOverrides(req2.Header, p.RemoveHeaders, p.OverrideHeaders)
+	applyHeaderOverrides(req2.Header, p.DropHeaders, p.OverrideHeaders)
 
 	resp, err := httpClient.Do(req2)
 	if err != nil {

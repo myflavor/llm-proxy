@@ -40,8 +40,8 @@ type ProviderEntry struct {
 	Strip           string                 `yaml:"strip"`            // optional regex; matches are removed from the model ID when building the client name
 	OverrideParams  map[string]interface{} `yaml:"override_params"`  // 覆盖/注入到上游请求体的参数
 	OverrideHeaders map[string]string      `yaml:"override_headers"` // 追加到上游请求的自定义头（值支持 ${ENV_VAR}）
-	RemoveParams    []string               `yaml:"remove_params"`    // 从上游请求体删除的顶层参数 key
-	RemoveHeaders   []string               `yaml:"remove_headers"`   // 从上游请求删除的请求头名
+	DropParams      []string               `yaml:"drop_params"`      // 丢弃的参数（thinking/tool_choice 作用于 IR 层，其它删请求体顶层 key）
+	DropHeaders     []string               `yaml:"drop_headers"`     // 从上游请求删除的请求头名
 }
 
 // buildProvider creates a Provider from common fields and registers it.
@@ -109,7 +109,7 @@ func fetchModels(entry ProviderEntry) ([]string, error) {
 		if entry.APIKey != "" {
 			req.Header.Set("Authorization", "Bearer "+entry.APIKey)
 		}
-		applyHeaderOverrides(req.Header, entry.RemoveHeaders, entry.OverrideHeaders)
+		applyHeaderOverrides(req.Header, entry.DropHeaders, entry.OverrideHeaders)
 		return doFetchModels(req, entry.Match)
 
 	case ProviderAnthropic:
@@ -122,7 +122,7 @@ func fetchModels(entry ProviderEntry) ([]string, error) {
 			req.Header.Set("x-api-key", entry.APIKey)
 			req.Header.Set("anthropic-version", anthropicAPIVersion)
 		}
-		applyHeaderOverrides(req.Header, entry.RemoveHeaders, entry.OverrideHeaders)
+		applyHeaderOverrides(req.Header, entry.DropHeaders, entry.OverrideHeaders)
 		return doFetchModels(req, entry.Match)
 
 	default:

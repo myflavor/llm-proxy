@@ -7,18 +7,30 @@ import (
 	"time"
 )
 
+// dropHas reports whether name is in the drop list. Used for IR-layer fields
+// (thinking / tool_choice) that are not top-level JSON keys.
+func dropHas(drop []string, name string) bool {
+	for _, d := range drop {
+		if d == name {
+			return true
+		}
+	}
+	return false
+}
+
 // applyOverrideParams sets each override parameter on the request body map,
-// replacing any existing value. Applied after removals.
+// replacing any existing value. Applied after drops.
 func applyOverrideParams(req map[string]interface{}, override map[string]interface{}) {
 	for k, v := range override {
 		req[k] = v
 	}
 }
 
-// applyRemoveParams deletes each named top-level key from the request body map.
-// Applied before overrides so an override can re-add a removed key.
-func applyRemoveParams(req map[string]interface{}, remove []string) {
-	for _, k := range remove {
+// applyDropParams deletes each named top-level key from the request body map.
+// Only non-IR-special names reach here; "thinking"/"tool_choice" are handled
+// at the IR layer. Applied before overrides so an override can re-add a key.
+func applyDropParams(req map[string]interface{}, drop []string) {
+	for _, k := range drop {
 		delete(req, k)
 	}
 }
@@ -170,10 +182,12 @@ func irToChatCompletions(ctx context.Context, ir *IRRequest) map[string]interfac
 		oa["stream_options"] = map[string]interface{}{"include_usage": true}
 	}
 	if ir.MaxTokens > 0 {
-		// Send only max_tokens, not max_completion_tokens. Many OpenAI-compatible
-		// upstreams (e.g. Volcengine Ark) reject requests that set both at once,
-		// while accepting either individually; max_tokens has the widest support.
+		// Send both max_tokens (legacy) and max_completion_tokens (newer).
+		// Most OpenAI-compatible upstreams accept either; a few reject having
+		// both set. If your upstream rejects the pair, drop the one it dislikes
+		// via drop_params, e.g. drop_params: [max_completion_tokens].
 		oa["max_tokens"] = ir.MaxTokens
+		oa["max_completion_tokens"] = ir.MaxTokens
 	}
 	if ir.Temperature != nil {
 		oa["temperature"] = *ir.Temperature

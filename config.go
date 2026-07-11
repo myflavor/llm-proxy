@@ -43,11 +43,10 @@ type ModelEntry struct {
 	Model           string                 `yaml:"model"` // 上游模型名
 	APIKey          string                 `yaml:"api_key"`
 	BaseURL         string                 `yaml:"base_url"`
-	DropParams      bool                   `yaml:"drop_params"`      // 丢弃上游不支持的参数
-	OverrideParams  map[string]interface{} `yaml:"override_params"`  // 覆盖/注入到上游请求体的参数（IR 转换后、remove 之后应用）
+	DropParams      []string               `yaml:"drop_params"`      // 丢弃的参数：thinking/tool_choice 作用于 IR 层，其它名称删请求体顶层 key
+	DropHeaders     []string               `yaml:"drop_headers"`     // 从上游请求删除的请求头名
+	OverrideParams  map[string]interface{} `yaml:"override_params"`  // 覆盖/注入到上游请求体的参数（IR 转换后、drop 之后应用）
 	OverrideHeaders map[string]string      `yaml:"override_headers"` // 覆盖/追加到上游请求的自定义头（值支持 ${ENV_VAR}）
-	RemoveParams    []string               `yaml:"remove_params"`    // 从上游请求体删除的顶层参数 key
-	RemoveHeaders   []string               `yaml:"remove_headers"`   // 从上游请求删除的请求头名
 }
 
 // ProviderType represents the upstream API format.
@@ -64,15 +63,14 @@ type Provider struct {
 	Name            string       // 上游模型名
 	Type            ProviderType // openai / anthropic / responses
 	APIKey          string
-	BaseURL         string // base URL
-	ChatURL         string // full chat completions URL
-	MessagesURL     string // full messages URL (for anthropic)
-	ResponsesURL    string // full responses URL
-	DropParams      bool
+	BaseURL         string                 // base URL
+	ChatURL         string                 // full chat completions URL
+	MessagesURL     string                 // full messages URL (for anthropic)
+	ResponsesURL    string                 // full responses URL
+	DropParams      []string               // 丢弃的参数（thinking/tool_choice 作用于 IR 层，其它删请求体顶层 key）
 	OverrideParams  map[string]interface{} // 覆盖/注入到上游请求体的参数
 	OverrideHeaders map[string]string      // 覆盖/追加到上游请求的自定义头
-	RemoveParams    []string               // 从上游请求体删除的顶层参数 key
-	RemoveHeaders   []string               // 从上游请求删除的请求头名
+	DropHeaders     []string               // 从上游请求删除的请求头名
 	ModelName       string                 // 客户端使用的模型名
 }
 
@@ -134,13 +132,12 @@ func loadConfig(path string) error {
 		if err != nil {
 			return fmt.Errorf("model %q: %w", entry.Name, err)
 		}
-		// apply drop_params, override/remove params and headers only when newly registered
+		// apply drop/override params and headers only when newly registered
 		if created {
 			providersByModel[entry.Name].DropParams = entry.DropParams
+			providersByModel[entry.Name].DropHeaders = entry.DropHeaders
 			providersByModel[entry.Name].OverrideParams = entry.OverrideParams
 			providersByModel[entry.Name].OverrideHeaders = entry.OverrideHeaders
-			providersByModel[entry.Name].RemoveParams = entry.RemoveParams
-			providersByModel[entry.Name].RemoveHeaders = entry.RemoveHeaders
 		}
 	}
 
@@ -172,10 +169,10 @@ func loadConfig(path string) error {
 				return fmt.Errorf("provider %q model %q: %w", entry.Name, modelID, err)
 			}
 			if created {
+				providersByModel[clientName].DropParams = entry.DropParams
+				providersByModel[clientName].DropHeaders = entry.DropHeaders
 				providersByModel[clientName].OverrideParams = entry.OverrideParams
 				providersByModel[clientName].OverrideHeaders = entry.OverrideHeaders
-				providersByModel[clientName].RemoveParams = entry.RemoveParams
-				providersByModel[clientName].RemoveHeaders = entry.RemoveHeaders
 			}
 		}
 		log.Printf("provider %q: discovered %d models", entry.Name, len(modelIDs))

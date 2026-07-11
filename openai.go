@@ -196,16 +196,18 @@ func handleOpenAI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ir.Model = p.Name
-		if p.DropParams {
+		if dropHas(p.DropParams, "thinking") {
 			ir.Thinking = nil
+		}
+		if dropHas(p.DropParams, "tool_choice") {
 			ir.ToolChoice = nil
 		}
 		anthReq := irToAnthropicRequest(r.Context(), ir)
 		anthBody, _ := json.Marshal(anthReq)
-		if len(p.RemoveParams) > 0 || len(p.OverrideParams) > 0 {
+		if len(p.DropParams) > 0 || len(p.OverrideParams) > 0 {
 			var m map[string]interface{}
 			if err := json.Unmarshal(anthBody, &m); err == nil && m != nil {
-				applyRemoveParams(m, p.RemoveParams)
+				applyDropParams(m, p.DropParams)
 				applyOverrideParams(m, p.OverrideParams)
 				anthBody, _ = json.Marshal(m)
 			}
@@ -221,7 +223,7 @@ func handleOpenAI(w http.ResponseWriter, r *http.Request) {
 		req2.Header.Set(headerContentType, contentTypeJSON)
 		req2.Header.Set("x-api-key", p.APIKey)
 		req2.Header.Set("anthropic-version", anthropicAPIVersion)
-		applyHeaderOverrides(req2.Header, p.RemoveHeaders, p.OverrideHeaders)
+		applyHeaderOverrides(req2.Header, p.DropHeaders, p.OverrideHeaders)
 
 		resp, err := httpClient.Do(req2)
 		if err != nil {
@@ -268,12 +270,14 @@ func handleOpenAI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ir.Model = p.Name
-		if p.DropParams {
+		if dropHas(p.DropParams, "thinking") {
 			ir.Thinking = nil
+		}
+		if dropHas(p.DropParams, "tool_choice") {
 			ir.ToolChoice = nil
 		}
 		responsesReq := irToResponsesRequest(r.Context(), ir)
-		applyRemoveParams(responsesReq, p.RemoveParams)
+		applyDropParams(responsesReq, p.DropParams)
 		applyOverrideParams(responsesReq, p.OverrideParams)
 		responsesBody, err := json.Marshal(responsesReq)
 		if err != nil {
@@ -290,7 +294,7 @@ func handleOpenAI(w http.ResponseWriter, r *http.Request) {
 		}
 		req2.Header.Set(headerContentType, contentTypeJSON)
 		req2.Header.Set(headerAuthorization, authBearerPrefix+p.APIKey)
-		applyHeaderOverrides(req2.Header, p.RemoveHeaders, p.OverrideHeaders)
+		applyHeaderOverrides(req2.Header, p.DropHeaders, p.OverrideHeaders)
 
 		resp, err := httpClient.Do(req2)
 		if err != nil {
