@@ -38,14 +38,16 @@ type GroupEntry struct {
 
 // ModelEntry is a single model definition in the config.
 type ModelEntry struct {
-	Name         string                 `yaml:"name"`  // 客户端使用的模型名
-	Type         string                 `yaml:"type"`  // openai / anthropic / responses
-	Model        string                 `yaml:"model"` // 上游模型名
-	APIKey       string                 `yaml:"api_key"`
-	BaseURL      string                 `yaml:"base_url"`
-	DropParams   bool                   `yaml:"drop_params"`  // 丢弃上游不支持的参数
-	ExtraParams  map[string]interface{} `yaml:"extra_params"` // 注入到上游请求体的额外参数
-	ExtraHeaders map[string]string      `yaml:"extra_headers"` // 追加到上游请求的自定义头（值支持 ${ENV_VAR}）
+	Name            string                 `yaml:"name"`  // 客户端使用的模型名
+	Type            string                 `yaml:"type"`  // openai / anthropic / responses
+	Model           string                 `yaml:"model"` // 上游模型名
+	APIKey          string                 `yaml:"api_key"`
+	BaseURL         string                 `yaml:"base_url"`
+	DropParams      bool                   `yaml:"drop_params"`      // 丢弃上游不支持的参数
+	OverrideParams  map[string]interface{} `yaml:"override_params"`  // 覆盖/注入到上游请求体的参数（IR 转换后、remove 之后应用）
+	OverrideHeaders map[string]string      `yaml:"override_headers"` // 覆盖/追加到上游请求的自定义头（值支持 ${ENV_VAR}）
+	RemoveParams    []string               `yaml:"remove_params"`    // 从上游请求体删除的顶层参数 key
+	RemoveHeaders   []string               `yaml:"remove_headers"`   // 从上游请求删除的请求头名
 }
 
 // ProviderType represents the upstream API format.
@@ -59,17 +61,19 @@ const (
 
 // Provider is a resolved upstream endpoint.
 type Provider struct {
-	Name         string       // 上游模型名
-	Type         ProviderType // openai / anthropic / responses
-	APIKey       string
-	BaseURL      string // base URL
-	ChatURL      string // full chat completions URL
-	MessagesURL  string // full messages URL (for anthropic)
-	ResponsesURL string // full responses URL
-	DropParams   bool
-	ExtraParams  map[string]interface{} // 注入到上游请求体的额外参数
-	ExtraHeaders map[string]string      // 追加到上游请求的自定义头
-	ModelName    string                 // 客户端使用的模型名
+	Name            string       // 上游模型名
+	Type            ProviderType // openai / anthropic / responses
+	APIKey          string
+	BaseURL         string // base URL
+	ChatURL         string // full chat completions URL
+	MessagesURL     string // full messages URL (for anthropic)
+	ResponsesURL    string // full responses URL
+	DropParams      bool
+	OverrideParams  map[string]interface{} // 覆盖/注入到上游请求体的参数
+	OverrideHeaders map[string]string      // 覆盖/追加到上游请求的自定义头
+	RemoveParams    []string               // 从上游请求体删除的顶层参数 key
+	RemoveHeaders   []string               // 从上游请求删除的请求头名
+	ModelName       string                 // 客户端使用的模型名
 }
 
 // validateModelEntry validates a model configuration entry
@@ -87,7 +91,7 @@ func validateModelEntry(entry ModelEntry) error {
 		return fmt.Errorf("model %q: invalid base_url: %w", entry.Name, err)
 	}
 	// If api_key is provided as empty string, reject it
-	if key, ok := entry.ExtraParams["api_key"].(string); ok && key == "" {
+	if key, ok := entry.OverrideParams["api_key"].(string); ok && key == "" {
 		return fmt.Errorf("model %q: api_key cannot be empty string", entry.Name)
 	}
 	return nil
@@ -130,11 +134,13 @@ func loadConfig(path string) error {
 		if err != nil {
 			return fmt.Errorf("model %q: %w", entry.Name, err)
 		}
-		// apply drop_params, extra_params and extra_headers only when newly registered
+		// apply drop_params, override/remove params and headers only when newly registered
 		if created {
 			providersByModel[entry.Name].DropParams = entry.DropParams
-			providersByModel[entry.Name].ExtraParams = entry.ExtraParams
-			providersByModel[entry.Name].ExtraHeaders = entry.ExtraHeaders
+			providersByModel[entry.Name].OverrideParams = entry.OverrideParams
+			providersByModel[entry.Name].OverrideHeaders = entry.OverrideHeaders
+			providersByModel[entry.Name].RemoveParams = entry.RemoveParams
+			providersByModel[entry.Name].RemoveHeaders = entry.RemoveHeaders
 		}
 	}
 
@@ -166,7 +172,10 @@ func loadConfig(path string) error {
 				return fmt.Errorf("provider %q model %q: %w", entry.Name, modelID, err)
 			}
 			if created {
-				providersByModel[clientName].ExtraHeaders = entry.ExtraHeaders
+				providersByModel[clientName].OverrideParams = entry.OverrideParams
+				providersByModel[clientName].OverrideHeaders = entry.OverrideHeaders
+				providersByModel[clientName].RemoveParams = entry.RemoveParams
+				providersByModel[clientName].RemoveHeaders = entry.RemoveHeaders
 			}
 		}
 		log.Printf("provider %q: discovered %d models", entry.Name, len(modelIDs))

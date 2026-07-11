@@ -7,10 +7,19 @@ import (
 	"time"
 )
 
-// applyExtraParams 将 Provider 的 ExtraParams 合并到请求体 map 中。
-func applyExtraParams(req map[string]interface{}, extra map[string]interface{}) {
-	for k, v := range extra {
+// applyOverrideParams sets each override parameter on the request body map,
+// replacing any existing value. Applied after removals.
+func applyOverrideParams(req map[string]interface{}, override map[string]interface{}) {
+	for k, v := range override {
 		req[k] = v
+	}
+}
+
+// applyRemoveParams deletes each named top-level key from the request body map.
+// Applied before overrides so an override can re-add a removed key.
+func applyRemoveParams(req map[string]interface{}, remove []string) {
+	for _, k := range remove {
+		delete(req, k)
 	}
 }
 
@@ -161,8 +170,10 @@ func irToChatCompletions(ctx context.Context, ir *IRRequest) map[string]interfac
 		oa["stream_options"] = map[string]interface{}{"include_usage": true}
 	}
 	if ir.MaxTokens > 0 {
+		// Send only max_tokens, not max_completion_tokens. Many OpenAI-compatible
+		// upstreams (e.g. Volcengine Ark) reject requests that set both at once,
+		// while accepting either individually; max_tokens has the widest support.
 		oa["max_tokens"] = ir.MaxTokens
-		oa["max_completion_tokens"] = ir.MaxTokens
 	}
 	if ir.Temperature != nil {
 		oa["temperature"] = *ir.Temperature

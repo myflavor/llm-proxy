@@ -168,7 +168,7 @@ func handleResponses(w http.ResponseWriter, r *http.Request) {
 		}
 		m["model"] = p.Name
 		rewritten, _ := json.Marshal(m)
-		forwardUpstream(w, r, p.ResponsesURL, p.APIKey, rewritten, p.ExtraHeaders)
+		forwardUpstream(w, r, req.Model, p.ResponsesURL, p, rewritten)
 		return
 	}
 
@@ -196,7 +196,8 @@ func handleResponsesToOpenAI(w http.ResponseWriter, r *http.Request, p *Provider
 	}
 	ir.Model = p.Name
 	oaReq := irToChatCompletions(r.Context(), ir)
-	applyExtraParams(oaReq, p.ExtraParams)
+	applyRemoveParams(oaReq, p.RemoveParams)
+	applyOverrideParams(oaReq, p.OverrideParams)
 	oaBody, err := json.Marshal(oaReq)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -212,7 +213,7 @@ func handleResponsesToOpenAI(w http.ResponseWriter, r *http.Request, p *Provider
 	}
 	req2.Header.Set(headerContentType, contentTypeJSON)
 	req2.Header.Set(headerAuthorization, authBearerPrefix+p.APIKey)
-	applyExtraHeaders(req2.Header, p.ExtraHeaders)
+	applyHeaderOverrides(req2.Header, p.RemoveHeaders, p.OverrideHeaders)
 
 	resp, err := httpClient.Do(req2)
 	if err != nil {
@@ -262,10 +263,11 @@ func handleResponsesToAnthropic(w http.ResponseWriter, r *http.Request, p *Provi
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if len(p.ExtraParams) > 0 {
+	if len(p.RemoveParams) > 0 || len(p.OverrideParams) > 0 {
 		var m map[string]interface{}
 		if err := json.Unmarshal(anthBody, &m); err == nil && m != nil {
-			applyExtraParams(m, p.ExtraParams)
+			applyRemoveParams(m, p.RemoveParams)
+			applyOverrideParams(m, p.OverrideParams)
 			anthBody, _ = json.Marshal(m)
 		}
 	}
@@ -280,7 +282,7 @@ func handleResponsesToAnthropic(w http.ResponseWriter, r *http.Request, p *Provi
 	req2.Header.Set(headerContentType, contentTypeJSON)
 	req2.Header.Set("x-api-key", p.APIKey)
 	req2.Header.Set("anthropic-version", anthropicAPIVersion)
-	applyExtraHeaders(req2.Header, p.ExtraHeaders)
+	applyHeaderOverrides(req2.Header, p.RemoveHeaders, p.OverrideHeaders)
 
 	resp, err := httpClient.Do(req2)
 	if err != nil {
@@ -322,36 +324,20 @@ func handleResponsesToAnthropic(w http.ResponseWriter, r *http.Request, p *Provi
 // 流式转换：Chat Completions SSE → Responses SSE
 // ============================================================
 
-// buildOutput constructs the output array for response.completed events.
-type completedToolCall struct {
-	callID, name, args string
-}
-
-func buildOutput(reasoningText, textContent string, toolCalls []completedToolCall, reasoningID, msgID string) []interface{} {
-	var output []interface{}
-	if reasoningText != "" {
-		output = append(output, map[string]interface{}{
-			"type": "reasoning", "id": reasoningID,
-			"content": []interface{}{map[string]interface{}{"type": "reasoning_text", "text": reasoningText}},
-			"summary": []interface{}{map[string]interface{}{"type": "summary_text", "text": reasoningText}},
-			"status":  "completed",
-		})
+// buildOutput returns the output array for response.completed events from the
+// items that were already streamed. Each flushed item is appended to
+// completedItems at flush time (with its final content and ID), so the
+// completed.output array mirrors exactly what was emitted during the stream.
+// This avoids the stale-buffer bug where a flushed item resets its builder
+// before the final response.completed is assembled (reasoning content would
+// otherwise be absent from completed.output).
+func buildOutput(completedItems []interface{}) []interface{} {
+	if len(completedItems) == 0 {
+		return []interface{}{}
 	}
-	if textContent != "" {
-		output = append(output, map[string]interface{}{
-			"type": "message", "id": msgID, "role": "assistant",
-			"content": []interface{}{map[string]interface{}{"type": "output_text", "text": textContent, "annotations": []interface{}{}}},
-			"status":  "completed",
-		})
-	}
-	for _, tc := range toolCalls {
-		output = append(output, map[string]interface{}{
-			"type": "function_call", "id": newFunctionCallID(),
-			"call_id": tc.callID, "name": tc.name, "arguments": tc.args,
-			"status": "completed",
-		})
-	}
-	return output
+	out := make([]interface{}, len(completedItems))
+	copy(out, completedItems)
+	return out
 }
 
 func translateChatCompletionsToResponsesStream(ctx context.Context, upstream io.Reader, w io.Writer, flusher http.Flusher, model string) error {
@@ -364,7 +350,7 @@ func translateChatCompletionsToResponsesStream(ctx context.Context, upstream io.
 	var reasoningContent strings.Builder
 	var textContent strings.Builder
 	var pendingToolID, pendingToolName, pendingToolCallID, pendingToolArgs string // deferred close for function_call items
-	var completedToolCalls []completedToolCall
+	var completedItems []interface{}                                              // finalized items, replayed in response.completed.output
 
 	emit := func(event string, data interface{}) error {
 		return emitSSE(w, flusher, event, data)
@@ -391,17 +377,19 @@ func translateChatCompletionsToResponsesStream(ctx context.Context, upstream io.
 			return nil
 		}
 		reasoningText := reasoningContent.String()
+		item := map[string]interface{}{
+			"type": "reasoning", "id": reasoningID,
+			"content": []interface{}{map[string]interface{}{"type": "reasoning_text", "text": reasoningText}},
+			"summary": []interface{}{map[string]interface{}{"type": "summary_text", "text": reasoningText}},
+			"status":  "completed",
+		}
 		if err := emit("response.output_item.done", map[string]interface{}{
 			"type": "response.output_item.done", "output_index": outputIdx,
-			"item": map[string]interface{}{
-				"type": "reasoning", "id": reasoningID,
-				"content": []interface{}{map[string]interface{}{"type": "reasoning_text", "text": reasoningText}},
-				"summary": []interface{}{map[string]interface{}{"type": "summary_text", "text": reasoningText}},
-				"status":  "completed",
-			},
+			"item": item,
 		}); err != nil {
 			return err
 		}
+		completedItems = append(completedItems, item)
 		outputIdx++
 		hasReasoning = false
 		reasoningID = newReasoningID()
@@ -420,16 +408,18 @@ func translateChatCompletionsToResponsesStream(ctx context.Context, upstream io.
 			hasContentPart = false
 		}
 		if hasMessage {
+			item := map[string]interface{}{
+				"type": "message", "id": msgID, "role": "assistant",
+				"content": []interface{}{map[string]interface{}{"type": "output_text", "text": textContent.String(), "annotations": []interface{}{}}},
+				"status":  "completed",
+			}
 			if err := emit("response.output_item.done", map[string]interface{}{
 				"type": "response.output_item.done", "output_index": outputIdx,
-				"item": map[string]interface{}{
-					"type": "message", "id": msgID, "role": "assistant",
-					"content": []interface{}{map[string]interface{}{"type": "output_text", "text": textContent.String(), "annotations": []interface{}{}}},
-					"status":  "completed",
-				},
+				"item": item,
 			}); err != nil {
 				return err
 			}
+			completedItems = append(completedItems, item)
 			outputIdx++
 			hasMessage = false
 			msgID = newMessageID()
@@ -439,19 +429,18 @@ func translateChatCompletionsToResponsesStream(ctx context.Context, upstream io.
 
 	closePendingTool := func() error {
 		if pendingToolID != "" {
+			item := map[string]interface{}{
+				"type": "function_call", "id": pendingToolID,
+				"call_id": pendingToolCallID, "name": pendingToolName, "arguments": pendingToolArgs,
+				"status": "completed",
+			}
 			if err := emit("response.output_item.done", map[string]interface{}{
 				"type": "response.output_item.done", "output_index": outputIdx,
-				"item": map[string]interface{}{
-					"type": "function_call", "id": pendingToolID,
-					"call_id": pendingToolCallID, "name": pendingToolName, "arguments": pendingToolArgs,
-					"status": "completed",
-				},
+				"item": item,
 			}); err != nil {
 				return err
 			}
-			completedToolCalls = append(completedToolCalls, completedToolCall{
-				callID: pendingToolCallID, name: pendingToolName, args: pendingToolArgs,
-			})
+			completedItems = append(completedItems, item)
 			outputIdx++
 			pendingToolID = ""
 			pendingToolName = ""
@@ -495,7 +484,7 @@ func translateChatCompletionsToResponsesStream(ctx context.Context, upstream io.
 				"response": map[string]interface{}{
 					"id": respID, "object": "response", "created_at": time.Now().Unix(),
 					"model": model, "status": "completed",
-					"output": buildOutput(reasoningContent.String(), textContent.String(), completedToolCalls, reasoningID, msgID),
+					"output": buildOutput(completedItems),
 					"usage": map[string]interface{}{
 						"input_tokens": inputTokens, "output_tokens": outputTokens,
 						"total_tokens": inputTokens + outputTokens,
@@ -651,7 +640,7 @@ func translateChatCompletionsToResponsesStream(ctx context.Context, upstream io.
 				"response": map[string]interface{}{
 					"id": respID, "object": "response", "created_at": time.Now().Unix(),
 					"model": model, "status": status,
-					"output": buildOutput(reasoningContent.String(), textContent.String(), completedToolCalls, reasoningID, msgID),
+					"output": buildOutput(completedItems),
 					"usage": map[string]interface{}{
 						"input_tokens": inputTokens, "output_tokens": outputTokens,
 						"total_tokens": inputTokens + outputTokens,
@@ -676,7 +665,7 @@ func translateAnthropicToResponsesStream(ctx context.Context, upstream io.Reader
 	var outputIdx int
 	var reasoningContent strings.Builder
 	var textContent strings.Builder
-	var completedToolCalls []completedToolCall
+	var completedItems []interface{} // finalized items, replayed in response.completed.output
 	var functionCallID, functionCallName, functionCallArgs, functionCallOriginalID string
 	var anthStopReason string
 
@@ -702,19 +691,18 @@ func translateAnthropicToResponsesStream(ctx context.Context, upstream io.Reader
 		if !hasFunctionCall {
 			return nil
 		}
+		item := map[string]interface{}{
+			"type": "function_call", "id": functionCallID,
+			"call_id": functionCallOriginalID, "name": functionCallName, "arguments": functionCallArgs,
+			"status": "completed",
+		}
 		if err := emit("response.output_item.done", map[string]interface{}{
 			"type": "response.output_item.done", "output_index": outputIdx,
-			"item": map[string]interface{}{
-				"type": "function_call", "id": functionCallID,
-				"call_id": functionCallOriginalID, "name": functionCallName, "arguments": functionCallArgs,
-				"status": "completed",
-			},
+			"item": item,
 		}); err != nil {
 			return err
 		}
-		completedToolCalls = append(completedToolCalls, completedToolCall{
-			callID: functionCallOriginalID, name: functionCallName, args: functionCallArgs,
-		})
+		completedItems = append(completedItems, item)
 		outputIdx++
 		hasFunctionCall = false
 		functionCallArgs = ""
@@ -725,17 +713,19 @@ func translateAnthropicToResponsesStream(ctx context.Context, upstream io.Reader
 		if !hasReasoning {
 			return nil
 		}
+		item := map[string]interface{}{
+			"type": "reasoning", "id": reasoningID,
+			"content": []interface{}{map[string]interface{}{"type": "reasoning_text", "text": reasoningContent.String()}},
+			"summary": []interface{}{map[string]interface{}{"type": "summary_text", "text": reasoningContent.String()}},
+			"status":  "completed",
+		}
 		if err := emit("response.output_item.done", map[string]interface{}{
 			"type": "response.output_item.done", "output_index": outputIdx,
-			"item": map[string]interface{}{
-				"type": "reasoning", "id": reasoningID,
-				"content": []interface{}{map[string]interface{}{"type": "reasoning_text", "text": reasoningContent.String()}},
-				"summary": []interface{}{map[string]interface{}{"type": "summary_text", "text": reasoningContent.String()}},
-				"status":  "completed",
-			},
+			"item": item,
 		}); err != nil {
 			return err
 		}
+		completedItems = append(completedItems, item)
 		outputIdx++
 		hasReasoning = false
 		reasoningID = newReasoningID()
@@ -754,16 +744,18 @@ func translateAnthropicToResponsesStream(ctx context.Context, upstream io.Reader
 			hasContentPart = false
 		}
 		if hasMessage {
+			item := map[string]interface{}{
+				"type": "message", "id": msgID, "role": "assistant",
+				"content": []interface{}{map[string]interface{}{"type": "output_text", "text": textContent.String(), "annotations": []interface{}{}}},
+				"status":  "completed",
+			}
 			if err := emit("response.output_item.done", map[string]interface{}{
 				"type": "response.output_item.done", "output_index": outputIdx,
-				"item": map[string]interface{}{
-					"type": "message", "id": msgID, "role": "assistant",
-					"content": []interface{}{map[string]interface{}{"type": "output_text", "text": textContent.String(), "annotations": []interface{}{}}},
-					"status":  "completed",
-				},
+				"item": item,
 			}); err != nil {
 				return err
 			}
+			completedItems = append(completedItems, item)
 			outputIdx++
 			hasMessage = false
 			msgID = newMessageID()
@@ -887,15 +879,15 @@ func translateAnthropicToResponsesStream(ctx context.Context, upstream io.Reader
 
 			switch deltaType {
 			case "thinking_delta":
+				// Buffer reasoning content for the reasoning item (flushed on
+				// content_block_stop). Do NOT emit response.output_text.delta here:
+				// that event targets an output_text content part on a *message*
+				// item, but the open item is a *reasoning* item with no
+				// output_text part. Mirrors translateChatCompletionsToResponsesStream,
+				// which also buffers reasoning without streaming a delta.
 				thinking, _ := delta["thinking"].(string)
 				if thinking != "" && hasReasoning {
 					reasoningContent.WriteString(thinking)
-					if err := emit("response.output_text.delta", map[string]interface{}{
-						"type": "response.output_text.delta", "output_index": outputIdx, "content_index": 0,
-						"delta": thinking,
-					}); err != nil {
-						return err
-					}
 				}
 			case "text_delta":
 				text, _ := delta["text"].(string)
@@ -979,7 +971,7 @@ func translateAnthropicToResponsesStream(ctx context.Context, upstream io.Reader
 				"response": map[string]interface{}{
 					"id": respID, "object": "response", "created_at": time.Now().Unix(),
 					"model": model, "status": status,
-					"output": buildOutput(reasoningContent.String(), textContent.String(), completedToolCalls, reasoningID, msgID),
+					"output": buildOutput(completedItems),
 					"usage": map[string]interface{}{
 						"input_tokens": inputTokens, "output_tokens": outputTokens,
 						"total_tokens": inputTokens + outputTokens,
@@ -1112,6 +1104,26 @@ func translateResponsesToAnthropicStream(ctx context.Context, upstream io.Reader
 		return nil
 	}
 
+	// ensureTextBlock opens a text content block if none is currently open.
+	// Output text deltas belong on a text block; if a tool_use or thinking
+	// block is still open (e.g. the upstream omitted response.content_part.added
+	// before response.output_text.delta), we must close it and start a fresh
+	// text block so the delta is not emitted on the wrong block type.
+	ensureTextBlock := func() error {
+		if hasTextBlock {
+			return nil
+		}
+		if err := closeCurrentBlock(); err != nil {
+			return err
+		}
+		hasTextBlock = true
+		return emit("content_block_start", map[string]interface{}{
+			"type":          "content_block_start",
+			"index":         blockIndex,
+			"content_block": map[string]interface{}{"type": "text", "text": ""},
+		})
+	}
+
 	scanner := newSSEScanner(upstream)
 
 	for scanner.Scan() {
@@ -1214,6 +1226,9 @@ func translateResponsesToAnthropicStream(ctx context.Context, upstream io.Reader
 						return err
 					}
 				} else {
+					if err := ensureTextBlock(); err != nil {
+						return err
+					}
 					if err := emit("content_block_delta", map[string]interface{}{
 						"type": "content_block_delta", "index": blockIndex,
 						"delta": map[string]interface{}{"type": "text_delta", "text": delta},

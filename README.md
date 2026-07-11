@@ -50,7 +50,7 @@ models:
     model: claude-sonnet-4-20250514
     api_key: sk-ant-key
     base_url: https://api.anthropic.com
-    extra_headers:
+    override_headers:
       anthropic-beta: interleaved-thinking-2025-05-14
 
   - name: gpt-5-responses
@@ -195,7 +195,10 @@ export LLM_PROXY_BUG_REPORT=1
 | `api_key` | ✅ | 上游 API 密钥，支持 `${ENV_VAR}` |
 | `match` | ❌ | 正则表达式，只注册匹配的模型（不填则注册全部） |
 | `strip` | ❌ | 正则表达式，匹配到的部分会从 model id 中删除（如 `-free$` 去后缀、`^prefix-` 去前缀），上游实际模型名不变 |
-| `extra_headers` | ❌ | 追加到上游请求的自定义头（key-value），值支持 `${ENV_VAR}`；同名键会覆盖标准头（`Authorization` / `x-api-key` / `anthropic-version` 等） |
+| `override_headers` | ❌ | 覆盖/追加到上游请求的自定义头（key-value），值支持 `${ENV_VAR}`；同名键会覆盖标准头（`Authorization` / `x-api-key` / `anthropic-version` 等） |
+| `override_params` | ❌ | 覆盖/注入到上游请求体的参数（key-value） |
+| `remove_headers` | ❌ | 从上游请求删除的请求头名列表（`[]string`） |
+| `remove_params` | ❌ | 从上游请求体删除的顶层参数 key 列表（`[]string`） |
 
 示例：配置 `name: opencode` 后，上游的 `claude-sonnet-4-5` 会注册为 `opencode/claude-sonnet-4-5`；再加 `strip: "-free$"`，上游的 `mimo-v2.5-free` 会注册为 `opencode/mimo-v2.5`（请求上游时仍用 `mimo-v2.5-free`）。
 
@@ -211,16 +214,38 @@ export LLM_PROXY_BUG_REPORT=1
 | `api_key` | ✅ | 上游 API 密钥，支持 `${ENV_VAR}` |
 | `base_url` | ✅ | 上游 API 基础 URL |
 | `drop_params` | ❌ | 跨协议转换时丢弃 thinking 和 tool_choice 参数 |
-| `extra_params` | ❌ | 注入到上游请求体的额外参数（key-value） |
-| `extra_headers` | ❌ | 追加到上游请求的自定义头（key-value），值支持 `${ENV_VAR}`；同名键会覆盖标准头 |
+| `override_params` | ❌ | 覆盖/注入到上游请求体的参数（key-value） |
+| `override_headers` | ❌ | 覆盖/追加到上游请求的自定义头（key-value），值支持 `${ENV_VAR}`；同名键会覆盖标准头 |
+| `remove_params` | ❌ | 从上游请求体删除的顶层参数 key 列表（`[]string`） |
+| `remove_headers` | ❌ | 从上游请求删除的请求头名列表（`[]string`） |
 
-### 自定义请求头（extra_headers）
+### 请求参数与请求头的覆盖 / 删除
 
-`extra_headers` 里配置的请求头会随代理发给上游的每一个请求一起发送，常用于伪装 `User-Agent`、透传 `anthropic-beta`、附加额外认证头等。
+代理在把请求发给上游前，可对**请求体参数**和**请求头**做删除与覆盖。处理顺序固定为：
 
-- **覆盖语义**：自定义头在所有标准头（`Content-Type` / `Authorization` / `x-api-key` / `anthropic-version`）**之后**写入，同名键会覆盖标准头而不会重复。
-- **`User-Agent` 特例**：Go 的 HTTP 客户端默认会带 `User-Agent: Go-http-client/1.1`，但仅在没有显式设置时才加。配置 `extra_headers.User-Agent` 后，上游收到的就是你设置的值。
-- **环境变量**：值支持 `${ENV_VAR}`（与 `api_key` 一致）。
+```
+客户端原始请求  →  IR 转换（跨协议时）  →  remove  →  override  →  发往上游
+```
+
+即**先删后盖**：`remove_*` 先删掉指定字段，`override_*` 再覆盖/注入。这样可以用 `override_*` 重新加回某个被 `remove_*` 删掉的字段。
+
+| 字段 | 作用对象 | 类型 | 行为 |
+|------|---------|------|------|
+| `remove_params` | 请求体 | `[]string` | 删除列出的顶层 key（含客户端传入的、IR 转换产生的） |
+| `override_params` | 请求体 | map | 覆盖/注入 key-value，同名 key 覆盖已有值 |
+| `remove_headers` | 请求头 | `[]string` | 删除列出的请求头（含代理默认填的 `Authorization` / `x-api-key` / `anthropic-version` 等） |
+| `override_headers` | 请求头 | map | 覆盖/注入请求头，同名键覆盖已有值；值支持 `${ENV_VAR}` |
+
+适用范围：**所有路径**都生效，包括跨协议转换路径和同协议透传路径。`remove_*` / `override_*` 对参数和头分别独立按 remove→override 顺序应用。
+
+> 说明：旧的 `extra_params` / `extra_headers` 已重命名为 `override_params` / `override_headers`（语义更准确）。原来只能“追加/覆盖”，现在 additionally 支持用 `remove_*` 删除。
+
+常见用法：
+
+- **删除上游不认的参数**：客户端传了 `top_k` 但上游报错 → `remove_params: [top_k]`。
+- **强制覆盖参数**：固定 `temperature: 0`、限制 `max_tokens` → `override_params: {temperature: 0, max_tokens: 1024}`（即使客户端传别的值也会被覆盖）。
+- **伪装 / 透传请求头**：`override_headers: {User-Agent: tcb-node-sdk/3.18.3, anthropic-beta: interleaved-thinking-2025-05-14}`。
+- **删除某个默认头**：不想让上游收到 `User-Agent` → `remove_headers: [User-Agent]`。
 
 ```yaml
 models:
@@ -229,9 +254,19 @@ models:
     model: claude-sonnet-4-20250514
     api_key: sk-ant-xxx
     base_url: https://api.anthropic.com
-    extra_headers:
+    override_headers:
       User-Agent: tcb-node-sdk/3.18.3
+    override_params:
+      temperature: 0
+      max_tokens: 1024
+    remove_params:
+      - top_k
+    remove_headers:
+      - User-Agent
 ```
+
+- **`User-Agent` 特例**：Go 的 HTTP 客户端默认会带 `User-Agent: Go-http-client/1.1`，但仅在没有显式设置时才加。配置 `override_headers.User-Agent` 后，上游收到的就是你设置的值；用 `remove_headers: [User-Agent]` 则连默认值一起删掉。
+- **环境变量**：`override_headers` 的值支持 `${ENV_VAR}`（与 `api_key` 一致）。
 
 ### 协议类型
 

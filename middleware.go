@@ -133,6 +133,12 @@ func authMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// maxRequestBodyBytes caps how much of an inbound request body the proxy will
+// buffer. Enforced at read time via http.MaxBytesReader in logMiddleware (so an
+// oversized body is rejected as it streams in, not after full allocation) and
+// re-checked in readRequestBody.
+const maxRequestBodyBytes = 32 * 1024 * 1024
+
 // logMiddleware logs each request and recovers from panics.
 func logMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -148,6 +154,9 @@ func logMiddleware(next http.Handler) http.Handler {
 		}
 		rc.SID = rc.ID[:8]
 		if r.Body != nil {
+			// Cap the body at read time so an oversized request is rejected
+			// while streaming in, instead of being fully buffered into memory.
+			r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
 			buf, err := io.ReadAll(r.Body)
 			r.Body.Close()
 			if err != nil {
@@ -238,13 +247,12 @@ func extractUpstreamError(body []byte) string {
 }
 
 func readRequestBody(r *http.Request) ([]byte, error) {
-	const maxBody = 32 * 1024 * 1024
 	rc := requestContextFrom(r.Context())
 	if rc == nil || len(rc.ClientBody) == 0 {
 		return nil, fmt.Errorf("request body not available")
 	}
-	if len(rc.ClientBody) > maxBody {
-		return nil, fmt.Errorf("request body exceeds %d bytes", maxBody)
+	if len(rc.ClientBody) > maxRequestBodyBytes {
+		return nil, fmt.Errorf("request body exceeds %d bytes", maxRequestBodyBytes)
 	}
 	return rc.ClientBody, nil
 }

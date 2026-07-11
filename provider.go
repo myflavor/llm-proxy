@@ -32,13 +32,16 @@ type Group struct {
 
 // ProviderEntry defines a provider that auto-discovers models from a /models endpoint.
 type ProviderEntry struct {
-	Name         string            `yaml:"name"` // 前缀名，客户端模型名为 name/model_id
-	Type         string            `yaml:"type"` // openai / anthropic / responses
-	BaseURL      string            `yaml:"base_url"`
-	APIKey       string            `yaml:"api_key"`
-	Match        string            `yaml:"match"` // optional regex; only matching model IDs are registered
-	Strip        string            `yaml:"strip"` // optional regex; matches are removed from the model ID when building the client name
-	ExtraHeaders map[string]string `yaml:"extra_headers"` // 追加到上游请求的自定义头（值支持 ${ENV_VAR}）
+	Name            string                 `yaml:"name"` // 前缀名，客户端模型名为 name/model_id
+	Type            string                 `yaml:"type"` // openai / anthropic / responses
+	BaseURL         string                 `yaml:"base_url"`
+	APIKey          string                 `yaml:"api_key"`
+	Match           string                 `yaml:"match"`            // optional regex; only matching model IDs are registered
+	Strip           string                 `yaml:"strip"`            // optional regex; matches are removed from the model ID when building the client name
+	OverrideParams  map[string]interface{} `yaml:"override_params"`  // 覆盖/注入到上游请求体的参数
+	OverrideHeaders map[string]string      `yaml:"override_headers"` // 追加到上游请求的自定义头（值支持 ${ENV_VAR}）
+	RemoveParams    []string               `yaml:"remove_params"`    // 从上游请求体删除的顶层参数 key
+	RemoveHeaders   []string               `yaml:"remove_headers"`   // 从上游请求删除的请求头名
 }
 
 // buildProvider creates a Provider from common fields and registers it.
@@ -106,7 +109,7 @@ func fetchModels(entry ProviderEntry) ([]string, error) {
 		if entry.APIKey != "" {
 			req.Header.Set("Authorization", "Bearer "+entry.APIKey)
 		}
-		applyExtraHeaders(req.Header, entry.ExtraHeaders)
+		applyHeaderOverrides(req.Header, entry.RemoveHeaders, entry.OverrideHeaders)
 		return doFetchModels(req, entry.Match)
 
 	case ProviderAnthropic:
@@ -119,7 +122,7 @@ func fetchModels(entry ProviderEntry) ([]string, error) {
 			req.Header.Set("x-api-key", entry.APIKey)
 			req.Header.Set("anthropic-version", anthropicAPIVersion)
 		}
-		applyExtraHeaders(req.Header, entry.ExtraHeaders)
+		applyHeaderOverrides(req.Header, entry.RemoveHeaders, entry.OverrideHeaders)
 		return doFetchModels(req, entry.Match)
 
 	default:

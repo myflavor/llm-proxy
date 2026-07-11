@@ -94,7 +94,9 @@ func translateAnthropicToOpenAIStream(ctx context.Context, upstream io.Reader, w
 				}
 			case "thinking_delta":
 				thinking, _ := delta["thinking"].(string)
-				emitOpenAIChunk(w, flusher, chunkID, model, map[string]interface{}{"reasoning_content": thinking}, nil)
+				if thinking != "" {
+					emitOpenAIChunk(w, flusher, chunkID, model, map[string]interface{}{"reasoning_content": thinking}, nil)
+				}
 			case "input_json_delta":
 				idx, _ := event["index"].(float64)
 				blockIdx := int(idx)
@@ -181,11 +183,8 @@ func handleOpenAI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		m["model"] = p.Name
-		if len(p.ExtraParams) > 0 {
-			applyExtraParams(m, p.ExtraParams)
-		}
 		rewritten, _ := json.Marshal(m)
-		forwardUpstream(w, r, p.ChatURL, p.APIKey, rewritten, p.ExtraHeaders)
+		forwardUpstream(w, r, req.Model, p.ChatURL, p, rewritten)
 
 	case ProviderAnthropic:
 		// Convert OpenAI request → IR → Anthropic format.
@@ -203,10 +202,11 @@ func handleOpenAI(w http.ResponseWriter, r *http.Request) {
 		}
 		anthReq := irToAnthropicRequest(r.Context(), ir)
 		anthBody, _ := json.Marshal(anthReq)
-		if len(p.ExtraParams) > 0 {
+		if len(p.RemoveParams) > 0 || len(p.OverrideParams) > 0 {
 			var m map[string]interface{}
 			if err := json.Unmarshal(anthBody, &m); err == nil && m != nil {
-				applyExtraParams(m, p.ExtraParams)
+				applyRemoveParams(m, p.RemoveParams)
+				applyOverrideParams(m, p.OverrideParams)
 				anthBody, _ = json.Marshal(m)
 			}
 		}
@@ -221,7 +221,7 @@ func handleOpenAI(w http.ResponseWriter, r *http.Request) {
 		req2.Header.Set(headerContentType, contentTypeJSON)
 		req2.Header.Set("x-api-key", p.APIKey)
 		req2.Header.Set("anthropic-version", anthropicAPIVersion)
-		applyExtraHeaders(req2.Header, p.ExtraHeaders)
+		applyHeaderOverrides(req2.Header, p.RemoveHeaders, p.OverrideHeaders)
 
 		resp, err := httpClient.Do(req2)
 		if err != nil {
@@ -273,7 +273,8 @@ func handleOpenAI(w http.ResponseWriter, r *http.Request) {
 			ir.ToolChoice = nil
 		}
 		responsesReq := irToResponsesRequest(r.Context(), ir)
-		applyExtraParams(responsesReq, p.ExtraParams)
+		applyRemoveParams(responsesReq, p.RemoveParams)
+		applyOverrideParams(responsesReq, p.OverrideParams)
 		responsesBody, err := json.Marshal(responsesReq)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -289,7 +290,7 @@ func handleOpenAI(w http.ResponseWriter, r *http.Request) {
 		}
 		req2.Header.Set(headerContentType, contentTypeJSON)
 		req2.Header.Set(headerAuthorization, authBearerPrefix+p.APIKey)
-		applyExtraHeaders(req2.Header, p.ExtraHeaders)
+		applyHeaderOverrides(req2.Header, p.RemoveHeaders, p.OverrideHeaders)
 
 		resp, err := httpClient.Do(req2)
 		if err != nil {

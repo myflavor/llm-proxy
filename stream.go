@@ -63,21 +63,43 @@ func newSSEScanner(r io.Reader) *bufio.Scanner {
 	return s
 }
 
-// forwardUpstream forwards a request body to an upstream endpoint and streams the response back.
-func forwardUpstream(w http.ResponseWriter, r *http.Request, url string, apiKey string, body []byte, extraHeaders map[string]string) {
-	setOutbound(r.Context(), "", url, body) // body is the rewritten inbound request; model left blank
+// forwardUpstream forwards a request body to an upstream endpoint and streams
+// the response back. It applies the provider's param/header removals then
+// overrides (in that order) to the outbound request: param removals/overrides
+// operate on the JSON body, header removals/overrides on the request headers
+// (after the protocol-specific auth headers are set, so they can drop or
+// replace those too).
+func forwardUpstream(w http.ResponseWriter, r *http.Request, model, url string, p *Provider, body []byte) {
+	// Apply param removals then overrides to the body.
+	if len(p.RemoveParams) > 0 || len(p.OverrideParams) > 0 {
+		var m map[string]interface{}
+		if json.Unmarshal(body, &m) == nil && m != nil {
+			applyRemoveParams(m, p.RemoveParams)
+			applyOverrideParams(m, p.OverrideParams)
+			if b, err := json.Marshal(m); err == nil {
+				body = b
+			}
+		}
+	}
+
+	setOutbound(r.Context(), model, url, body)
 	req, err := http.NewRequestWithContext(r.Context(), "POST", url, bytes.NewReader(body))
 	if err != nil {
 		writeProxyError(w, r, err)
 		return
 	}
 	req.Header.Set(headerContentType, contentTypeJSON)
-	if apiKey != "" {
-		req.Header.Set(headerAuthorization, authBearerPrefix+apiKey)
+	// Auth headers depend on the upstream protocol.
+	switch p.Type {
+	case ProviderAnthropic:
+		req.Header.Set("x-api-key", p.APIKey)
+		req.Header.Set("anthropic-version", anthropicAPIVersion)
+	default:
+		if p.APIKey != "" {
+			req.Header.Set(headerAuthorization, authBearerPrefix+p.APIKey)
+		}
 	}
-	for k, v := range extraHeaders {
-		req.Header.Set(k, v)
-	}
+	applyHeaderOverrides(req.Header, p.RemoveHeaders, p.OverrideHeaders)
 
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -140,22 +162,31 @@ func translateStream(ctx context.Context, upstream io.Reader, w io.Writer, flush
 		}
 		return nil
 	}
-	closeLastOpenBlock := func() error {
-		for i := len(blocks) - 1; i >= 0; i-- {
-			if !blocks[i].closed {
-				return closeBlock(blocks[i])
+	// closeAllOpenBlocks closes every still-open content block. The reasoning
+	// handler can open a thinking block while a text block is still open, so at
+	// finish time more than one block may be open; closing only the last one
+	// would leave the others unterminated (malformed SSE).
+	closeAllOpenBlocks := func() error {
+		var err error
+		for _, bs := range blocks {
+			if !bs.closed {
+				if e := closeBlock(bs); e != nil {
+					err = e
+				}
 			}
 		}
-		return nil
+		return err
 	}
 	emitStopEvents := func(stopReason string) error {
-		if err := closeLastOpenBlock(); err != nil {
+		if err := closeAllOpenBlocks(); err != nil {
 			return err
 		}
 		if err := emitSSE(w, flusher, "message_delta", map[string]interface{}{
 			"type":  "message_delta",
 			"delta": map[string]interface{}{"stop_reason": stopReason, "stop_sequence": nil},
-			"usage": map[string]int{"output_tokens": outputTokens},
+			// Re-send input_tokens with the real upstream value (when available) so
+			// clients don't keep the byte-heuristic estimate from message_start.
+			"usage": map[string]int{"input_tokens": inputTokens, "output_tokens": outputTokens},
 		}); err != nil {
 			return err
 		}

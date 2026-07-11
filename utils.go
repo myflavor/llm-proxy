@@ -20,26 +20,26 @@ const (
 	contentTypeSSE      = "text/event-stream"
 )
 
-// applyExtraHeaders 在标准头之后设置 provider 自定义头（允许覆盖同名标准头）。
-func applyExtraHeaders(h http.Header, extra map[string]string) {
-	for k, v := range extra {
+// applyOverrideHeaders sets each override header on h, replacing any existing
+// value (including standard headers the proxy set). Applied after removals.
+func applyOverrideHeaders(h http.Header, override map[string]string) {
+	for k, v := range override {
 		h.Set(k, v)
 	}
 }
 
-// mergeHeaders 合并 base 与 extra（extra 优先）；两者皆空返回 nil。
-func mergeHeaders(base, extra map[string]string) map[string]string {
-	if len(base) == 0 && len(extra) == 0 {
-		return nil
+// applyRemoveHeaders deletes each named header from h. Applied before overrides.
+func applyRemoveHeaders(h http.Header, remove []string) {
+	for _, k := range remove {
+		h.Del(k)
 	}
-	out := make(map[string]string, len(base)+len(extra))
-	for k, v := range base {
-		out[k] = v
-	}
-	for k, v := range extra {
-		out[k] = v
-	}
-	return out
+}
+
+// applyHeaderOverrides removes then overrides headers on h in one pass
+// (remove first so an override can re-add a removed header).
+func applyHeaderOverrides(h http.Header, remove []string, override map[string]string) {
+	applyRemoveHeaders(h, remove)
+	applyOverrideHeaders(h, override)
 }
 
 // --- Anthropic request types ---

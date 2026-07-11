@@ -41,19 +41,7 @@ func handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		// Rewrite model name and forward.
 		req.Model = p.Name
 		rewritten, _ := json.Marshal(req)
-		if len(p.ExtraParams) > 0 {
-			var m map[string]interface{}
-			if err := json.Unmarshal(rewritten, &m); err == nil && m != nil {
-				if len(p.ExtraParams) > 0 {
-					applyExtraParams(m, p.ExtraParams)
-				}
-				rewritten, _ = json.Marshal(m)
-			}
-		}
-		forwardUpstream(w, r, p.MessagesURL, "", rewritten, mergeHeaders(map[string]string{
-			"x-api-key":         p.APIKey,
-			"anthropic-version": anthropicAPIVersion,
-		}, p.ExtraHeaders))
+		forwardUpstream(w, r, req.Model, p.MessagesURL, p, rewritten)
 
 	case ProviderResponses:
 		// Convert Anthropic request → IR → Responses format.
@@ -64,7 +52,8 @@ func handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		}
 		ir.Model = p.Name
 		responsesReq := irToResponsesRequest(r.Context(), ir)
-		applyExtraParams(responsesReq, p.ExtraParams)
+		applyRemoveParams(responsesReq, p.RemoveParams)
+		applyOverrideParams(responsesReq, p.OverrideParams)
 		responsesBody, err := json.Marshal(responsesReq)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -80,7 +69,7 @@ func handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		}
 		req2.Header.Set(headerContentType, contentTypeJSON)
 		req2.Header.Set(headerAuthorization, authBearerPrefix+p.APIKey)
-		applyExtraHeaders(req2.Header, p.ExtraHeaders)
+		applyHeaderOverrides(req2.Header, p.RemoveHeaders, p.OverrideHeaders)
 
 		resp, err := httpClient.Do(req2)
 		if err != nil {
@@ -126,7 +115,8 @@ func handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		}
 		ir.Model = p.Name
 		oaReq := irToChatCompletions(r.Context(), ir)
-		applyExtraParams(oaReq, p.ExtraParams)
+		applyRemoveParams(oaReq, p.RemoveParams)
+		applyOverrideParams(oaReq, p.OverrideParams)
 		oaBody, err := json.Marshal(oaReq)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -142,7 +132,7 @@ func handleAnthropic(w http.ResponseWriter, r *http.Request) {
 		}
 		req2.Header.Set(headerContentType, contentTypeJSON)
 		req2.Header.Set(headerAuthorization, authBearerPrefix+p.APIKey)
-		applyExtraHeaders(req2.Header, p.ExtraHeaders)
+		applyHeaderOverrides(req2.Header, p.RemoveHeaders, p.OverrideHeaders)
 
 		resp, err := httpClient.Do(req2)
 		if err != nil {

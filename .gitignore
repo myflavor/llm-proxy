@@ -1,2 +1,7 @@
 llm-proxy
 llm-proxy.exe
+
+# 本地测试配置与产物（含真实密钥，勿提交）
+config.test.yaml
+config.local.yaml
+bugreports/
